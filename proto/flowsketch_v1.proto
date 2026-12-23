@@ -1,0 +1,77 @@
+syntax = "proto3";
+package flowsketch.v1;
+option java_package = "flowsketch.v1";
+option java_outer_classname = "Wire";
+
+// Uncompressed protobuf. Compression belongs to the Kafka record batch.
+// All times are UTC epoch milliseconds. All intervals are half-open.
+enum Lane { LANE_UNSPECIFIED = 0; METRICS = 1; DETECTION = 2; }
+enum Scope { SCOPE_UNSPECIFIED = 0; SYSTEM = 1; POLICY = 2; RULE = 3; }
+enum Codec {
+  CODEC_UNSPECIFIED = 0;
+  SUM_U64 = 1;             // Counters, same layout as the registered state
+  GROUP_SUM = 2;           // Groups
+  PORT_BITMAP = 3;         // blob: fixed 8192 bytes, little bit order in byte
+  HLL4_LG12 = 4;           // blob: DataSketches compact HLL_4
+  FI_UTF8 = 5;             // blob: DataSketches frequent strings, uint64 weights
+  FIXED_HISTOGRAM = 6;     // Counters: bucket counts
+  PORT_WITNESSES = 7;      // Ports, unique, sorted ascending
+  IP_WITNESSES = 8;        // Addresses
+}
+message Frame {
+  uint32 schema_version = 1;       // 1
+  string observation_id = 2;
+  string node_id = 3;
+  bytes epoch = 4;                 // 16 fresh random bytes per process
+  uint64 sequence = 5;             // unique per epoch, retries reuse the original frame
+  uint64 revision = 6;             // config snapshot
+  Lane lane = 7;
+  int64 pane_start_ms = 8;
+  uint32 pane_ms = 9;
+  oneof body {
+    Part data = 10;
+    Seal seal = 11;
+  }
+}
+message Part {
+  uint32 index = 1;                // 0..part_count-1 within a pane and epoch
+  repeated Entry entries = 2;
+}
+message Seal {
+  uint32 part_count = 1;           // zero for an empty pane
+  uint32 flags = 2;                // node/lane-wide coverage problems
+  repeated Issue issues = 3;       // details for affected plans only
+}
+message Issue {
+  Scope scope = 1;
+  uint64 plan_id = 2;
+  uint64 plan_version = 3;
+  uint32 flags = 4;
+  uint64 affected_updates = 5;
+}
+message Entry {
+  Scope scope = 1;
+  uint64 plan_id = 2;
+  uint64 plan_version = 3;
+  uint32 state_id = 4;             // identifies the aggregation, not the output metric
+  bytes spec_hash = 5;             // 16-byte prefix of SHA-256 over plan state spec
+  bytes group_key = 6;             // empty for system/policy bundles
+  Codec codec = 7;
+  uint32 format_version = 8;
+  uint32 flags = 9;                // see design, zero = no local fault
+  oneof payload {
+    Counters counters = 10;
+    Groups groups = 11;
+    bytes blob = 12;
+    Ports ports = 13;
+    Addresses ips = 14;
+  }
+}
+message Counters { repeated uint64 value = 1 [packed=true]; }
+message Groups { repeated Group values = 1; }
+message Group {
+  uint32 code = 1;
+  repeated uint64 value = 2 [packed=true];
+}
+message Ports { repeated uint32 value = 1 [packed=true]; }
+message Addresses { repeated bytes value = 1; } // 4 or 16 bytes network order

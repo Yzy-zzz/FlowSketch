@@ -1,0 +1,31 @@
+{
+  "policies": [
+    {
+      "id": 1001,
+      "metrics": [
+        "totals", "top_src_ip_bytes", "network_protocol_packets",
+        "distinct_src_ip_v4", "bytes_per_flow_hist"
+      ],
+      "top_n": 1
+    },
+    {
+      "id": 1002,
+      "metrics": [
+        "totals", "avg_packet_length", "distinct_dst_port",
+        "avg_bps", "avg_pps", "duration_hist"
+      ]
+    },
+    {
+      "id": 1003,
+      "metrics": [
+        "totals", "avg_packet_length", "avg_pps", "packets_per_flow_hist"
+      ]
+    }
+  ],
+  "filters": [
+    {"id": 101, "policies": [1001], "src_cidr": "192.168.107.212/32"},
+    {"id": 102, "policies": [1001], "dst_port": [443, 443]},
+    {"id": 103, "policies": [1002], "dst_port": [1, 65535]},
+    {"id": 104, "policies": [1003], "dst_port": [22, 22]}
+  ]
+}

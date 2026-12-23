@@ -1,0 +1,3 @@
+# Keep Linux shell scripts and C++/proto sources with LF line endings on checkout
+*.sh text eol=lf
+*.wal binary

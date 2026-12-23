@@ -1,0 +1,138 @@
+#include "flowsketch_stats.h"
+#include <cassert>
+#include <cmath>
+#include <sstream>
+#include <thread>
+#include <limits>
+
+
+static fs_record_t row(unsigned src, uint64_t bytes, unsigned port) {
+    fs_record_t r;
+    r.src.family = r.dst.family = 4;
+    r.src.bytes[3] = src;
+    r.transport = 6;
+    r.c2s_packets = 1;
+    r.c2s_bytes = bytes;
+    r.dport = port;
+    return r;
+}
+static void test_distributions() {
+    const auto maximum = std::numeric_limits<uint64_t>::max();
+    fs_histogram_t histogram;
+    bool valid = true;
+    for (uint64_t n : std::vector<uint64_t>{0,1,2,3,4,7,8,uint64_t(1)<<63,maximum})
+        fs_hist_observe(&histogram, n, &valid);
+    assert(valid && histogram.samples==9 && histogram.buckets[0]==1);
+    assert(histogram.buckets[1]==1 && histogram.buckets[2]==2 && histogram.buckets[3]==2);
+    assert(histogram.buckets[4]==1 && histogram.buckets[64]==2);
+    assert(fs_hist_quantile(&histogram, 50)==3 && fs_hist_quantile(&histogram, 99)==64);
+    std::ostringstream encoded;
+    fs_hist_write(encoded, &histogram, "B");
+    assert(encoded.str().find("\"p99\":[9223372036854775808,18446744073709551615]")!=std::string::npos);
+    fs_histogram_t full;
+    full.samples = full.buckets[0] = maximum;
+    fs_hist_observe(&full, 0, &valid);
+    assert(!valid);
+    const unsigned metrics = FS_DURATION_HIST|FS_PACKETS_HIST|FS_BYTES_HIST|FS_AVG_BPS|FS_AVG_PPS|FS_NETWORK_BYTES|
+                             FS_NETWORK_PACKETS|FS_SRC_V4|FS_SRC_V6|FS_DST_V4|FS_DST_V6;
+    fs_plan_t p{2,10,2,12,{{0,metrics,0},{1,FS_SRC_V6|FS_NETWORK_PACKETS,0}},{}, {}};
+    fs_pane_t a, b, total;
+    for (unsigned i=0; i<4; ++i) {
+        auto r = row(1,100,443);
+        if (i>=2) r.src.family = r.dst.family = 6;
+        r.transport = (i%2 ? 17 : 6);
+        r.has_duration = true;
+        r.duration_us = i*1000+999;
+        fs_slots_t matched = {1, 1};
+        fs_pane_account(i % 2 ? &a : &b, &p, &r, &matched, true);
+    }
+    fs_pane_merge(&total, &p, &a);
+    fs_pane_merge(&total, &p, &b);
+    const auto &states = total.states;
+    for (const auto &g : *states[0].protocols) assert(g.packets==1 && g.bytes==100);
+    assert(states[0].durations->buckets[0]==1 && states[0].durations->buckets[2]==2);
+    assert(states[0].flow_bytes->buckets[7]==4 && states[0].flow_packets->buckets[1]==4);
+    assert(!states[1].flow_bytes && !states[1].src4 && states[1].src6 && !states[1].dst6);
+    std::ostringstream out;
+    assert(fs_pane_write(out, &total, &p, 10000, 0, true));
+    assert(out.str().find("\"rate_status\":\"observed_window\",\"avg_bps\":320,\"avg_pps\":0.4")!=std::string::npos);
+    assert(out.str().find("\"network_protocol_packets\":{\"1030\":1,\"1041\":1,\"1542\":1,\"1553\":1}")!=std::string::npos);
+    fs_pane_t bad;
+    fs_slots_t matched;
+    auto r = row(1,100,443);
+    r.transport = 0;
+    fs_pane_account(&bad, &p, &r, &matched, true);
+    std::ostringstream incomplete;
+    assert(!fs_pane_write(incomplete, &bad, &p, 20000, FS_INVALID_STAT, true));
+    assert(incomplete.str().find("\"rate_status\":\"invalid\",\"avg_bps\":null")!=std::string::npos);
+    // Multiplication by eight must not wrap in uint64_t.
+    p.specs[0].metrics = FS_AVG_BPS;
+    fs_pane_t wide;
+    r = row(1, maximum, 443);
+    fs_pane_account(&wide, &p, &r, &matched, true);
+    std::ostringstream wide_out;
+    assert(fs_pane_write(wide_out, &wide, &p, 0, 0, true));
+    assert(wide_out.str().find("\"avg_bps\":1.4757395")!=std::string::npos);
+}
+// 三个线程各有一个局部第一名，只有合并所有候选才能找到字节数最高的 9。
+static void add_rows(fs_pane_t *pane, const fs_plan_t *plan, unsigned i)
+{
+    fs_slots_t matched = {1, 1};
+    fs_record_t record = row(i + 1, 100, 443);
+    fs_pane_account(pane, plan, &record, &matched, true);
+    matched.clear();
+    record = row(9, 60, 53);
+    fs_pane_account(pane, plan, &record, &matched, true);
+}
+
+int main()
+{
+    test_distributions();
+    fs_plan_t p{1,60,4,12,{{0,FS_TOTALS|FS_TOP_SRC|FS_SRC_IPS|FS_DST_PORTS|FS_AVG_LENGTH,1},{1001,FS_TOTALS,0}},{}, {}};
+    fs_pane_t panes[3], total;
+    std::thread threads[3];
+    for (unsigned i = 0; i < 3; ++i)
+        threads[i] = std::thread(add_rows, &panes[i], &p, i);
+    for (unsigned i = 0; i < 3; ++i)
+    {
+        threads[i].join();
+        fs_pane_merge(&total, &p, &panes[i]);
+    }
+    const fs_stat_t &s = total.states[0];
+    assert(s.flows == 6 && s.c2s_bytes == 480 && s.dports->count() == 2);
+    assert(total.states[1].flows == 3);
+    fs_record_t record = row(3, 5, 0);
+    fs_stat_t zero_port;
+    fs_stat_update(&zero_port, &p.specs[0], &record, 12);
+    assert(zero_port.dports->test(0));
+    assert(std::abs(s.src4->get_estimate()-4)<0.01);
+    assert(s.sources->get_estimate("4:00000009")==180);
+    std::ostringstream output;
+    assert(fs_pane_write(output, &total, &p, 0, FS_PARTIAL, true));
+    assert(output.str().find("\"avg_packet_length\":null")!=std::string::npos);
+    assert(output.str().find("\"key\":\"4:00000009\",\"estimate\":180")!=std::string::npos);
+    auto fi = s.sources->serialize();
+    auto hll = s.src4->serialize_compact();
+    assert(fs_top_t::deserialize(fi.data(),fi.size()).get_estimate("4:00000009")==180);
+    assert(std::abs(fs_hll_t::deserialize(hll.data(),hll.size()).get_estimate()-4)<0.01);
+    fs_pane_t bad;
+    fs_slots_t matched = {1};
+    fs_pane_account(&bad, &p, &record, &matched, false);
+    assert(bad.flags == FS_SCAN_ERROR && bad.states[0].flows == 1);
+    assert(bad.states[0].complete && !bad.states[1].complete && bad.states[1].flows == 0);
+    fs_stat_t overflow;
+    overflow.c2s_bytes = UINT64_MAX;
+    fs_stat_update(&overflow, &p.specs[1], &record, 12);
+    assert(!overflow.complete);
+    fs_stat_t approximate;
+    for (int i = 0; i < 200; ++i)
+    {
+        record = row(i, 1, 1);
+        fs_stat_update(&approximate, &p.specs[0], &record, 3);
+    }
+    record = row(240, 1000, 1);
+    fs_stat_update(&approximate, &p.specs[0], &record, 3);
+    auto &sketch = *approximate.sources;
+    assert(sketch.get_maximum_error()>0);
+    assert(sketch.get_lower_bound("4:000000f0")<=1000 && sketch.get_upper_bound("4:000000f0")>=1000);
+}

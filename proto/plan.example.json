@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "revision": 42,
+  "observation_id": "lab-1",
+  "effective_at_ms": 1797292800000,
+  "expected_nodes": ["sapp-a", "sapp-b", "sapp-c"],
+  "system": {
+    "id": 0,
+    "version": 1,
+    "windows_s": [60, 300],
+    "metrics": [
+      {"name":"total_bytes"}, {"name":"total_packets"}, {"name":"total_flows"},
+      {"name":"avg_bps"}, {"name":"distinct_src_ip_v4"}, {"name":"duration"}
+    ]
+  },
+  "policies": [
+    {
+      "id": 1001,
+      "version": 3,
+      "enabled": true,
+      "match": {"dst_cidr":["198.51.100.0/24"], "transport":["TCP"],
+                "tls_sni":{"exact":["api.example.com"]}},
+      "windows_s": [60, 300],
+      "metrics": [{"name":"top_src_ip_bytes","n":10,"lg_max_map_size":12}]
+    },
+    {
+      "id": 1002,
+      "version": 1,
+      "enabled": true,
+      "match": {"dst_cidr":["198.51.100.20/32"]},
+      "windows_s": [60],
+      "metrics": [{"name":"avg_packet_length"}]
+    }
+  ],
+  "rules": [
+    {
+      "id": 2001,
+      "version": 1,
+      "enabled": true,
+      "match": {"transport":["TCP"],"dst_port":{"not_in":[80,443]}},
+      "group_by": ["src_ip","dst_ip"],
+      "aggregation":"distinct_count",
+      "measure":"dst_port",
+      "window_s":60,
+      "op":"gte",
+      "limit":8,
+      "max_groups_per_node_pane":16384,
+      "action":"event"
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+# Java / Maven / Flink
+flink/target/
+**/target/
+*.jar
+*.class
+.idea/
+*.iml
+
+# C++ / CMake / FlowSketch runtime artifacts
+flowsketch_cpp/build/
+**/build/
+*.o
+*.so
+*.a
+*.out
+sapp_run/
+history/
+log/
+flowsketch-outbox/
+.flowsketch.lock
+flowsketch_cpp/wire/direct.*/
+flowsketch_cpp/wire/deps/
+flowsketch_cpp/wire/run/
+flowsketch_cpp/tmp/
+flowsketch.wire.*/
+flowsketch.jsonl
+flowsketch.seals.jsonl
+*.wal
+!flink/src/test/resources/samples/*.wal
+
+# Archives, captures, and temporary data
+*.zip
+*.tar.gz
+*.tgz
+*.pcap
+*.pcapng
+*.tmp
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Local environment / agent / IDE files
+.env
+.env.*
+AGENTS.md
+.DS_Store
+Thumbs.db
+.vscode/
