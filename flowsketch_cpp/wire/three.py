@@ -10,6 +10,29 @@ def read(file):
 def entries(part):
     return [fields(x) for x in fields(one(part,10))[2]]
 
+for name in ('sni-0','sni-1','sni-2','long-sni'):
+    path, = glob.glob(root+'/'+name+'.wire.*/0.wal')
+    parts = list(frames(open(path,'rb').read(),3))
+    count = 2 if name=='long-sni' else 1
+    assert len(parts)==count+1 and one(fields(one(parts[-1][1],11)),1)==count
+    states = {}
+    for i,(_,part) in enumerate(parts[:-1]):
+        assert one(fields(one(part,10)),1)==i
+        for e in entries(part):
+            p,k = one(e,2),one(e,4)
+            assert one(e,3)==3 and registry[k]==(one(e,7),one(e,5))
+            assert (p,k) not in states
+            states[p,k] = e
+    for p in (0,1001,1003):
+        for k in (23,35):
+            assert len(one(states[p,k],12))>=8 and (1002,k) not in states
+    if name=='long-sni':
+        assert all(len(one(states[p,23],12))==32+768*(253+12) for p in (0,1001))
+    else:
+        assert counters(one(states[0,1],10))==[960]
+        assert b'shared.example' in one(states[1001,23],12)
+print('PASS SNI rev3, 3 nodes, empty and disabled policies, 768 max-length keys per FI')
+
 quality, = glob.glob(root+'/quality.wire.*')
 for ts,flag in [(0,256),(60000,8)]:
     (_,part),(_,seal) = read(quality+'/'+str(ts)+'.wal')

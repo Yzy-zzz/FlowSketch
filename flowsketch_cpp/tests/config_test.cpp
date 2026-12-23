@@ -34,10 +34,13 @@ int main(int argc, char **argv)
     fs_plan_t plan = {};
     bool live = true;
     fs_config_read(argv[1], argv[2], &plan, &live);
-    assert(!live && plan.revision == 2 && plan.seconds == 60 && plan.max_windows == 120);
+    assert(!live && plan.revision == 3 && plan.seconds == 60 && plan.max_windows == 120);
     assert(plan.lg_size == 12 && plan.specs.size() == 4 && plan.slots.size() == 4);
     assert(plan.outputs.output_to_log && !plan.outputs.send_kafka_flag && !plan.outputs.wal_enabled);
-    assert(plan.specs[0].id == 0 && plan.specs[0].metrics == (1u << 23) - 1 && plan.specs[0].top == 10);
+    assert(!plan.outputs.enable_accuracy);
+    assert(plan.specs[0].id == 0 && plan.specs[0].metrics == (1u << 25) - 1 && plan.specs[0].top == 10);
+    const unsigned sni = FS_TLS_DOMAINS | FS_TOP_SNI;
+    assert((plan.specs[1].metrics & sni) == sni && !(plan.specs[2].metrics & sni));
     assert(plan.slots.at(101) == plan.slots.at(102) && plan.specs[1].id == 1001);
 
     std::ifstream input(argv[1]);
@@ -78,6 +81,33 @@ int main(int argc, char **argv)
         }
         assert(!plan.outputs.send_kafka_flag);
     };
+    auto experiment = replace_value(online, "enable_accuracy", "1");
+    write_profile(experiment);
+    fs_config_read("config-test.conf", argv[2], &plan, &live);
+    assert(live && plan.outputs.enable_accuracy);
+    for (const char *bad : {"2", "-1", "1x", ""})
+        reject(replace_value(online, "enable_accuracy", bad), "enable_accuracy");
+    reject(replace_value(experiment, "output_to_log", "0"), "enable_accuracy");
+    reject(replace_value(experiment, "send_kafka_flag", "1"), "enable_accuracy");
+    reject(replace_value(experiment, "wal_enabled", "1"), "enable_accuracy");
+    assert(live && plan.outputs.enable_accuracy);
+    auto legacy = replace_value(profile, "revision", "2");
+    legacy.insert(legacy.find("enable_accuracy = "), "#");
+    for (const char *key : {"enable_distinct_domain_tls", "enable_top_sni_bytes"})
+    {
+        legacy.insert(legacy.find(std::string(key) + " = "), "#");
+        reject(replace_value(profile, key, "2"), key);
+    }
+    write_profile(legacy);
+    fs_config_read("config-test.conf", argv[2], &plan, &live);
+    assert(plan.revision == 2 && plan.specs[0].metrics == (1u << 23) - 1);
+    assert(!plan.outputs.enable_accuracy);
+    auto only_sni_top = replace_value(replace_value(profile, "enable_top_src_ip_bytes", "0"),
+                                      "enable_top_dst_ip_bytes", "0");
+    reject(replace_value(only_sni_top, "top_n", "0"), "top_n");
+    write_profile(replace_value(only_sni_top, "lg_max_map_size", "3"));
+    fs_config_read("config-test.conf", argv[2], &plan, &live);
+    assert(plan.specs[0].top == 10 && plan.lg_size == 3); // IP capacity cannot limit SNI-only ranks
     std::string enabled = replace_value(online, "send_kafka_flag", "1");
     std::string custom = replace_value(enabled, "kafka_brokers", "kafka-a:9092,kafka-b:9093");
     custom = replace_value(custom, "kafka_topic", "metrics.custom-v1");
@@ -122,6 +152,7 @@ int main(int argc, char **argv)
     fs_config_read("config-test.conf", "absent.json", &plan, &live);
     assert(!live && plan.revision == 3 && plan.seconds == 10 && plan.specs.size() == 2);
     assert(plan.outputs.send_kafka_flag && plan.outputs.wal_enabled);
+    assert(!plan.outputs.enable_accuracy);
     assert(plan.outputs.kafka_brokers == "10.26.22.71:9092");
     assert(plan.outputs.kafka_topic == "flowmind.metrics.test.v1");
     assert(plan.specs[0].metrics == FS_TOTALS && plan.specs[1].metrics == FS_DIRECTIONS);

@@ -102,7 +102,8 @@ struct Parts {
         // 只在编码时补空状态，不为每个未命中的策略常驻分配草图和位图。
         // 合计 IP 数需要两个地址族，即使这一分钟只出现了 IPv4。
         auto top = [&](unsigned k, const fs_top_t *value) {
-            static const fs_top_t empty(12);
+            static const fs_top_t empty_ip(12), empty_sni(FS_SNI_LG_SIZE);
+            const fs_top_t &empty = k == 23 ? empty_sni : empty_ip;
             std::ostringstream os;
             (value ? *value : empty).serialize(os);
             if (!os) throw std::runtime_error("FI serialization");
@@ -110,6 +111,7 @@ struct Parts {
         };
         if (m & FS_TOP_SRC) top(20,s.sources.get());
         if (m & FS_TOP_DST) top(21,s.destinations.get());
+        if (m & FS_TOP_SNI) top(23,s.sni_bytes.get());
         auto hll = [&](unsigned k, const fs_hll_t *value) {
             static const fs_hll_t empty(12, datasketches::HLL_4);
             std::ostringstream os;
@@ -121,6 +123,7 @@ struct Parts {
         if (m & (FS_SRC_IPS|FS_SRC_V6)) hll(31,s.src6.get());
         if (m & (FS_DST_IPS|FS_DST_V4)) hll(32,s.dst4.get());
         if (m & (FS_DST_IPS|FS_DST_V6)) hll(33,s.dst6.get());
+        if (m & FS_TLS_DOMAINS) hll(35,s.tls_domains.get());
         static const string no_ports(8192, 0);
         if (m & FS_SRC_PORTS) append(id,40,s.sports ? bitmap(*s.sports) : no_ports);
         if (m & FS_DST_PORTS) append(id,41,s.dports ? bitmap(*s.dports) : no_ports);

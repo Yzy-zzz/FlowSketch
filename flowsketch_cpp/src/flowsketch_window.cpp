@@ -11,6 +11,7 @@
 // ============================================================================
 
 #include "flowsketch_window.h"
+#include "flowsketch_reference.h"
 #include "flowsketch_wire.h"
 #include <cstdlib>
 #include <algorithm>
@@ -46,6 +47,8 @@ struct fs_backlog_t
 {
     fs_item_t front;
     std::fstream file;
+    // 回放进度不齐时按暂存文件偏移配对，精确表中的原始键不落盘。
+    std::map<std::streamoff, std::shared_ptr<fs_reference_t>> references;
     std::deque<std::string> cached;
     size_t cached_bytes = 0;
     std::streamoff read_pos = 0;
@@ -55,7 +58,14 @@ struct fs_backlog_t
 template<class T>
 static void fs_transfer(std::iostream &file, T &value, bool saving)
 {
+#if defined(__GLIBCXX__) && defined(__GNUC__) && __GNUC__ < 5 && !defined(__clang__)
+    // 容器的 GCC 4.8 尚未提供 is_trivially_copyable。保留对复制、赋值和析构的编译期检查。
+    static_assert(std::has_trivial_copy_constructor<T>::value &&
+                  std::has_trivial_copy_assign<T>::value &&
+                  std::is_trivially_destructible<T>::value, "POD required");
+#else
     static_assert(std::is_trivially_copyable<T>::value, "POD required");
+#endif
     char *bytes = reinterpret_cast<char *>(&value);
     if (saving) file.write(bytes, sizeof(value));
     else file.read(bytes, sizeof(value));
@@ -104,6 +114,8 @@ static void fs_transfer_pane(std::iostream &file, fs_item_t *item, bool saving)
         fs_transfer(file, s.complete, saving);
         fs_transfer_optional(file, s.sources, saving);
         fs_transfer_optional(file, s.destinations, saving);
+        fs_transfer_optional(file, s.sni_bytes, saving);
+        fs_transfer_optional(file, s.tls_domains, saving);
         fs_transfer_optional(file, s.src4, saving);
         fs_transfer_optional(file, s.src6, saving);
         fs_transfer_optional(file, s.dst4, saving);
@@ -153,6 +165,8 @@ static void fs_backlog_push(fs_backlog_t *queue, fs_item_t *item, const std::str
         throw std::runtime_error("replay skew exceeds scratch limit");
     file.seekp(queue->end);
     fs_transfer_pane(file, item, true);
+    if (item->pane.reference)
+        queue->references.emplace(queue->end, std::move(item->pane.reference));
     file.flush();
     queue->end = file.tellp();
     ++summary->spills;
@@ -179,6 +193,12 @@ static void fs_backlog_pop(fs_backlog_t *queue, size_t slots)
     queue->file.seekg(queue->read_pos);
     queue->front.pane.states.resize(slots);
     fs_transfer_pane(queue->file, &queue->front, false);
+    auto ref = queue->references.find(queue->read_pos);
+    if (ref != queue->references.end())
+    {
+        queue->front.pane.reference = std::move(ref->second);
+        queue->references.erase(ref);
+    }
     queue->read_pos = queue->file.tellg();
 }
 
@@ -208,6 +228,7 @@ struct fs_window_t
     fs_window_error_fn on_error;
     void *error_context;
     int output = -1;
+    int reference = -1;
     int seals = -1;
     std::unique_ptr<fs_wire_t> wire;
     fs_summary_t summary;
@@ -225,6 +246,7 @@ struct fs_window_t
     ~fs_window_t()
     {
         if (output >= 0) close(output);
+        if (reference >= 0) close(reference);
         if (seals >= 0) close(seals);
     }
 };
@@ -416,6 +438,14 @@ static void fs_emit(fs_window_t *window, uint64_t key, fs_pane_t *pane)
     // 两路输出共用这次合并结果。emit 负责编码和入队，写完本地封窗记录时 Kafka 可能还没确认。
     if (window->wire) window->wire->emit(key,pane,flags);
     if (window->output >= 0) fs_commit(window->output, rows.str());
+    if (window->reference >= 0)
+    {
+        // 只有错误标记而没有有效流的窗口也要与普通报表逐行对应。
+        fs_reference_t empty;
+        std::ostringstream exact;
+        (pane->reference ? *pane->reference : empty).write(exact, key, *window->plan, *pane);
+        fs_commit(window->reference, exact.str());
+    }
     fs_seal(window, key, 1, true, flags);
     window->cursor += window->width_ms;
 }
@@ -660,6 +690,11 @@ fs_window_t *fs_window_create(const fs_plan_t *plan, unsigned threads,
         window->output = open((window->prefix + ".jsonl").c_str(), flags, 0600);
         window->seals = open((window->prefix + ".seals.jsonl").c_str(), flags, 0600);
         if (window->output < 0 || window->seals < 0) throw std::runtime_error("window output open");
+        if (out.enable_accuracy)
+        {
+            window->reference = open((window->prefix + ".jsonl.reference.jsonl").c_str(), flags, 0600);
+            if (window->reference < 0) throw std::runtime_error("reference output open");
+        }
     }
     window->reducer = std::thread(fs_reducer_main, window.get());
     return window.release();

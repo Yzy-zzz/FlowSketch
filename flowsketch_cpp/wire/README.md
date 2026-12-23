@@ -1,10 +1,21 @@
 # FlowSketch METRICS V1
 
 Run these commands from `$FLOWSKETCH_ROOT` (default `/home/yzy/flowsketch`) in the
-[replay container](../README.md#构建和注册) `yzy_tf_filter` on `10.26.22.70`.
+[replay container](../README.md#构建和注册) `yzy_flowsketch` on `10.26.22.70`.
 The original `/home/mesasoft/sapp_run` is read-only. The scripts check the configured
 hostname, take `.flowsketch.lock` and reuse the isolated `sapp_run` baseline
 created by `bash scripts/replay.sh`. The MESA SDK is required.
+On an image without the historical captures, `bash scripts/replay.sh --smoke`
+checks the build and synthetic TLS/QUIC/DNS replay. It does not generate the
+long-capture fixtures required by the full wire suite below.
+
+Revision 3 adds SNI state 35 (HLL_4, lgK 12) and state 23 (FI_UTF8, lg 10).
+TLS and QUIC share a normalized key and each closed flow contributes its
+bidirectional byte count once. State 23 carries domain strings. The smoke
+suite validates a two-worker Sapp WAL against the local report, checks
+three synthetic nodes, and splits two full 768-key SNI sketches between
+frames without splitting any Entry. The Flink tests read the exported
+synthetic samples offline. Update the consumer before enabling these states.
 
 ## Offline tests
 

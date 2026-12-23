@@ -6,6 +6,7 @@
 // ============================================================================
 
 #include "flowsketch_stats.h"
+#include "flowsketch_reference.h"
 #include <algorithm>
 
 // 统计对象可能跨线程、跨时间段合并。溢出时保留原值，整行标为不完整。
@@ -148,6 +149,15 @@ void fs_stat_update(fs_stat_t *stat, const fs_spec_t *spec, const fs_record_t *r
     if (metrics & FS_PACKETS_HIST)
         fs_hist_observe(fs_get_or_create(stat->flow_packets), packets, &stat->complete);
 
+    // TLS 和 QUIC 共用规范化的首个有效域名。缺少 SNI 不影响其他流指标。
+    if (!record->sni.empty())
+    {
+        if (metrics & FS_TLS_DOMAINS)
+            fs_hll_add(stat->tls_domains, record->sni.data(), record->sni.size());
+        if (metrics & FS_TOP_SNI)
+            fs_top_add(stat->sni_bytes, record->sni, bytes, FS_SNI_LG_SIZE);
+    }
+
     const unsigned needs_address = FS_NETWORK_BYTES | FS_NETWORK_PACKETS | FS_TOP_SRC | FS_TOP_DST |
                                    FS_SRC_PORTS | FS_DST_PORTS | FS_SRC_IPS | FS_DST_IPS |
                                    FS_SRC_V4 | FS_SRC_V6 | FS_DST_V4 | FS_DST_V6;
@@ -169,6 +179,11 @@ void fs_pane_account(fs_pane_t *pane, const fs_plan_t *plan, const fs_record_t *
                      fs_slots_t *matched, bool match_ok)
 {
     if (pane->states.empty()) pane->states.resize(plan->specs.size());
+    if (plan->outputs.enable_accuracy)
+    {
+        if (!pane->reference) pane->reference = std::make_shared<fs_reference_t>();
+        pane->reference->add(*plan, *record, *matched, match_ok);
+    }
 
     // 与计数在同一把槽位锁下更新。只标记窗口，避免编码时丢掉仍然可用的流量。
     if (record->estimated_close) pane->flags |= FS_ESTIMATED_CLOSE;
@@ -226,6 +241,8 @@ static void fs_stat_merge(fs_stat_t *dst, const fs_stat_t *src, unsigned lg_size
     fs_hist_merge(dst->flow_packets, src->flow_packets.get(), ok);
     fs_top_merge(dst->sources, src->sources.get(), lg_size);
     fs_top_merge(dst->destinations, src->destinations.get(), lg_size);
+    fs_top_merge(dst->sni_bytes, src->sni_bytes.get(), FS_SNI_LG_SIZE);
+    fs_hll_merge(dst->tls_domains, src->tls_domains.get());
     fs_hll_merge(dst->src4, src->src4.get());
     fs_hll_merge(dst->src6, src->src6.get());
     fs_hll_merge(dst->dst4, src->dst4.get());
@@ -238,6 +255,11 @@ static void fs_stat_merge(fs_stat_t *dst, const fs_stat_t *src, unsigned lg_size
 void fs_pane_merge(fs_pane_t *dst, const fs_plan_t *plan, const fs_pane_t *src)
 {
     dst->flags |= src->flags;
+    if (src->reference)
+    {
+        if (!dst->reference) dst->reference = std::make_shared<fs_reference_t>();
+        dst->reference->merge(*src->reference);
+    }
     if (dst->states.empty()) dst->states.resize(plan->specs.size());
     for (size_t i = 0; i < src->states.size(); ++i)
         fs_stat_merge(&dst->states[i], &src->states[i], plan->lg_size);

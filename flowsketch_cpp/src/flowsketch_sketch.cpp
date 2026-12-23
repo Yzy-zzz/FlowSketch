@@ -1,7 +1,7 @@
 // ============================================================================
 // flowsketch_sketch.cpp —— Apache DataSketches 5.3.1 算法封装（TopN 与基数去重）
 //   - TopN     : frequent_items_sketch<std::string>（按字节加权，输出估计值/上下界/边界确定性）
-//   - IP 去重  : hll_sketch (HLL_4, lgK=12，约 2.2 KiB/份)，跨线程先 hll_union 再统一估值
+//   - IP 和域名去重使用 hll_sketch (HLL_4, lgK=12)，跨线程先 hll_union 再统一估值
 // ============================================================================
 
 #include "flowsketch_stats.h"
@@ -26,10 +26,15 @@ static std::string fs_ip_key(const fs_address_t *ip)
 void fs_top_add(std::unique_ptr<fs_top_t> &top, const fs_address_t *ip,
                 uint64_t bytes, unsigned lg_size)
 {
+    if (bytes) fs_top_add(top, fs_ip_key(ip), bytes, lg_size);
+}
+
+void fs_top_add(std::unique_ptr<fs_top_t> &top, const std::string &key,
+                uint64_t bytes, unsigned lg_size)
+{
     if (!bytes) return;
     if (!top) top.reset(new fs_top_t(lg_size));
-    // 同一 IP 出现多次时累加每条流的双向字节数。流量大的 IP 即使连接少也可能排在前面。
-    top->update(fs_ip_key(ip), bytes);
+    top->update(key, bytes);
 }
 
 void fs_top_merge(std::unique_ptr<fs_top_t> &dst, const fs_top_t *src, unsigned lg_size)
@@ -47,6 +52,14 @@ static bool fs_heavier_first(const fs_top_t::row &a, const fs_top_t::row &b)
 }
 
 // 合并所有线程的候选后才取前 N。提前截断会漏掉每个线程都排在 N 之后的全局大户。
+// 报表和对照表使用相同的候选顺序，精确排名单独从全量键计算。
+std::vector<fs_top_t::row> fs_top_rows(const fs_top_t &top)
+{
+    auto rows = top.get_frequent_items(datasketches::NO_FALSE_NEGATIVES, 0);
+    std::sort(rows.begin(), rows.end(), fs_heavier_first);
+    return rows;
+}
+
 void fs_top_write(std::ostream &out, const fs_top_t *top, unsigned n)
 {
     uint64_t error = top ? top->get_maximum_error() : 0;
@@ -54,8 +67,7 @@ void fs_top_write(std::ostream &out, const fs_top_t *top, unsigned n)
     out << "{\"max_error\":" << error << ",\"items\":[";
     if (top && n)
     {
-        auto rows = top->get_frequent_items(datasketches::NO_FALSE_NEGATIVES, 0);
-        std::sort(rows.begin(), rows.end(), fs_heavier_first);
+        auto rows = fs_top_rows(*top);
         size_t count = std::min<size_t>(n, rows.size());
         for (size_t i = 0; i < count; ++i)
         {
@@ -77,11 +89,16 @@ static const unsigned FS_HLL_LG_K = 12;
 
 void fs_hll_add(std::unique_ptr<fs_hll_t> &hll, const fs_address_t *ip)
 {
-    if (!hll) hll.reset(new fs_hll_t(FS_HLL_LG_K, datasketches::HLL_4));
-    hll->update(ip->bytes, ip->family == 4 ? 4 : 16);
+    fs_hll_add(hll, ip->bytes, ip->family == 4 ? 4 : 16);
 }
 
-// 同一个 IP 可能被多个线程看到。先做并集，最后只估算一次。
+void fs_hll_add(std::unique_ptr<fs_hll_t> &hll, const void *key, size_t length)
+{
+    if (!hll) hll.reset(new fs_hll_t(FS_HLL_LG_K, datasketches::HLL_4));
+    hll->update(key, length);
+}
+
+// 同一个 IP 或域名可能被多个线程看到。先做并集，最后只估算一次。
 void fs_hll_merge(std::unique_ptr<fs_hll_t> &dst, const fs_hll_t *src)
 {
     if (!src) return;

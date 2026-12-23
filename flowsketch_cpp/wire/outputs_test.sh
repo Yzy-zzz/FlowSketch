@@ -14,7 +14,7 @@ for mode in 000 100 001 101 invalid; do
     cmake --install "$root/build" --prefix "$copy" >/dev/null
     cd "$copy"
     cp -R "$SRC"/sapp_run/{sapp,etc,conf,lib,long-mixed.pcap} .
-    cp "$SRC/bin/conflist.inf" plug/
+    prepare_flowsketch_plugins
     mkdir dump crash log
     cp "$SRC/sapp_run/log/long-mixed-2/sapp.toml" etc/sapp.toml
     conf=flowsketch_conf/flowsketch.conf

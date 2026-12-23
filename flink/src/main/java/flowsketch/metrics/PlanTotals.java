@@ -52,16 +52,16 @@ final class PlanTotals {
                 ports.computeIfAbsent(id, k -> new BitSet(65536)).or(BitSet.valueOf(e.getBlob().toByteArray()));
                 break;
             case HLL4_LG12:
-                // 不同节点可能看到同一个 IP。合并 HLL 草图后再估算总数，直接相加会重复计数。
+                // 不同节点可能看到同一个 IP 或 SNI，先合并 HLL 再估算总数。
                 HllSketch h = HllSketch.heapify(e.getBlob().toByteArray());
                 require(h.getLgConfigK() == 12 && h.getTgtHllType() == TgtHllType.HLL_4, "HLL specification");
                 distinct.computeIfAbsent(id, k -> new Union(12)).update(h);
                 break;
             case FI_UTF8:
-                // 某个 IP 在每个节点都排不到前 N，合计后却可能上榜，所以先合并频率草图。
+                // IP 或 SNI 在每个节点都排不到前 N，合计后却可能上榜，所以先合并频率草图。
                 ItemsSketch<String> f = ItemsSketch.getInstance(
                         Memory.wrap(e.getBlob().toByteArray()), new ArrayOfStringsSerDe());
-                ItemsSketch<String> all = heavy.computeIfAbsent(id, k -> new ItemsSketch<>(4096));
+                ItemsSketch<String> all = heavy.computeIfAbsent(id, k -> new ItemsSketch<>(k == 23 ? 1024 : 4096));
                 require(f.getStreamLength() >= 0 && f.getMaximumMapCapacity() == all.getMaximumMapCapacity(),
                         "FI specification");
                 Math.addExact(f.getStreamLength(), all.getStreamLength());
@@ -126,13 +126,15 @@ final class PlanTotals {
         for (int k=50; k<=52; k++) if (sums.containsKey(k)) result.put(hist[k-50], sums.get(k));
         ports.forEach((k,v) -> result.put(k==40 ? "distinct_src_port" : "distinct_dst_port", v.cardinality()));
         String[] hllNames = {"distinct_src_ip_v4","distinct_src_ip_v6","distinct_dst_ip_v4","distinct_dst_ip_v6"};
-        distinct.forEach((k,v) -> result.put(hllNames[k-30], v.getEstimate()));
+        distinct.forEach((k,v) -> result.put(k == 35 ? "distinct_domain_tls" : hllNames[k-30], v.getEstimate()));
         // 两个地址族互斥，分别完成并集后才可相加。只配置单一地址族时不推断另一族为零。
         if (distinct.containsKey(30) && distinct.containsKey(31))
             result.put("distinct_src_ip", distinct.get(30).getEstimate() + distinct.get(31).getEstimate());
         if (distinct.containsKey(32) && distinct.containsKey(33))
             result.put("distinct_dst_ip", distinct.get(32).getEstimate() + distinct.get(33).getEstimate());
-        heavy.forEach((k,v) -> result.put(k == 20 ? "top_src_ip_bytes" : "top_dst_ip_bytes", rank(v, topN)));
+        if (heavy.containsKey(20)) result.put("top_src_ip_bytes", rank(heavy.get(20), topN));
+        if (heavy.containsKey(21)) result.put("top_dst_ip_bytes", rank(heavy.get(21), topN));
+        if (heavy.containsKey(23)) result.put("top_sni_bytes", rank(heavy.get(23), topN));
         return result;
     }
 }

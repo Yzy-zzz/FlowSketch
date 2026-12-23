@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent
 ARCHIVE = ROOT / "flowsketch.zip"
 JUMP = "10.26.22.142"
 SERVER = "10.26.22.70"
-CONTAINER = "yzy_tf_filter"
+CONTAINER = "yzy_flowsketch"
 WORK = "/home/yzy/flowsketch"
 BASE = "/home/mesasoft/sapp_run"
 # Include only source inputs. Never ship wire/direct.*, deps, logs, WALs or captures.
@@ -108,14 +108,15 @@ class Session:
         self.wait(r"\nfs> ")
         self.line("stty -echo && set +o history && umask 077 && set -o pipefail && "
                   "test -f /.dockerenv && test \"$(hostname)\" = " + CONTAINER +
-                  " && cd /home/yzy && pwd -P && stat -f -c %T .")
-        if "\n/home/yzy\noverlayfs\n" not in self.wait(r"\nfs> "):
-            raise RuntimeError("Expected /home/yzy on container overlayfs")
-        print("/home/yzy overlayfs", flush=True)
-        self.run("test \"$(realpath -m flowsketch)\" = " + WORK +
-                 " && test ! -L flowsketch && if test -e flowsketch; then "
-                 "test -d flowsketch && test \"$(stat -f -c %T flowsketch)\" = overlayfs && "
-                 "echo 'Existing " + WORK + " overlayfs'; else echo 'New " + WORK + "'; fi")
+                  " && cd /home && pwd -P && stat -f -c %T .")
+        if "\n/home\noverlayfs\n" not in self.wait(r"\nfs> "):
+            raise RuntimeError("Expected /home on container overlayfs")
+        # Even /home/yzy can be absent on a fresh container. Keep inspect read-only.
+        for path in ("/home/yzy", WORK):
+            self.run(f'test ! -L {path} && test "$(realpath -m {path})" = {path} && '
+                     f'if test -e {path}; then test -d {path} && '
+                     f'test "$(stat -f -c %T {path})" = overlayfs && '
+                     f'echo "Existing {path} overlayfs"; else echo "New {path}"; fi')
 
     def run(self, command, timeout=30, show=True):
         self.line(command + "; echo FS_RESULT=$?")
@@ -128,7 +129,7 @@ class Session:
         return result.strip()
 
     def sync(self, data):
-        self.run("mkdir -p flowsketch && cd flowsketch && test \"$(pwd -P)\" = " + WORK +
+        self.run("mkdir -p " + WORK + " && cd " + WORK + " && test \"$(pwd -P)\" = " + WORK +
                  " && test \"$(stat -f -c %T .)\" = overlayfs && pwd -P && stat -f -c %T .")
         self.run("""test ! -L .flowsketch.lock && test ! -L flowsketch.zip &&
                  { test -z "$(ls -A)" ||
@@ -151,12 +152,15 @@ class Session:
         self.run(f"echo '{sha}  {name}' | sha256sum -c - && "
                  f"unzip -p {name} scripts/install.py | python -B - {name}")
 
-    def test(self):
+    def test(self, smoke=False):
         # Never run the direct producer or pass it a broker socket.
         self.run("unset FLOWSKETCH_BROKER_FD FLOWSKETCH_KAFKA FLOWSKETCH_WIRE_NODE "
                  "FLOWSKETCH_WIRE_OBS FLOWSKETCH_ROOT FLOWSKETCH_CONTAINER_HOST FLOWSKETCH_SAPP_BASE")
-        self.run("grep -qx 'send_kafka_flag = 0' bin/flowsketch.conf && bash scripts/replay.sh", 900)
+        replay = "grep -qx 'send_kafka_flag = 0' bin/flowsketch.conf && bash scripts/replay.sh"
+        self.run(replay + (" --smoke" if smoke else ""), 900)
         self.run("cat sapp_run/exports.txt && test -f sapp_run/plug/business/flowsketch/flowsketch.so")
+        if smoke:
+            return
         self.run("bash scripts/clock_replay.sh 1", 120)
         self.run('d=$(mktemp -d "$PWD/wire/direct.XXXXXXXX") && echo "$d"')
         self.run('bash wire/direct.sh "$d" build && test -x "$d/build/src/wire_isolated"', 900)
@@ -166,7 +170,7 @@ class Session:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["pack", "inspect", "sync", "test"])
+    parser.add_argument("mode", choices=["pack", "inspect", "sync", "smoke", "test"])
     parser.add_argument("--key", type=Path, help="SSH private key instead of interactive password")
     args = parser.parse_args()
     data = None if args.mode == "inspect" else package()
@@ -189,8 +193,8 @@ def main():
         session.verify()
         if data is not None:
             session.sync(data)
-        if args.mode == "test":
-            session.test()
+        if args.mode in ("smoke", "test"):
+            session.test(smoke=args.mode == "smoke")
         session.line("exit")
         session.wait(r"\[root@localhost [^\]]+\]#")
         session.line("exit")

@@ -1,5 +1,6 @@
 """Generate a deterministic TCP and UDP replay in the isolated Sapp root."""
 import struct
+import quic_initial
 
 
 def records(data):
@@ -51,6 +52,12 @@ def fixture(name, rows):
         f.write(wiki[:24])
         for stamp, rest in rows:
             f.write(struct.pack("<II", *divmod(stamp,1000000))+rest)
+
+# Add a QUIC flow to the TLS + DNS control. Keep pair.pcap unchanged for wire tests.
+quic = quic_initial.frame()
+with open("pair.pcap", "rb") as f:
+    pair = list(records(f.read()))
+fixture("sni", pair + [(pair[-1][0] + 1000, struct.pack("<II", len(quic), len(quic)) + quic)])
 
 for i in range(1,len(tcp)-1):
     a,b = payload(tcp[i][1]),payload(tcp[i+1][1])

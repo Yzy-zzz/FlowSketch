@@ -2,11 +2,12 @@
 // flowsketch.cpp —— Sapp 插件入口与生命周期适配层
 //
 // 整体调用链（一条流从生到死）：
-//   1. FLOWSKETCH_INIT      : 进程启动时加载配置、注册 TCP/UDP project、建 MAAT 实例、起后台汇总线程
+//   1. FLOWSKETCH_INIT      : 加载配置、注册 TCP/UDP project 和 SNI bridge、建 MAAT 实例、起后台汇总线程
 //   2. FLOWSKETCH_TCP_ENTRY / FLOWSKETCH_UDP_ENTRY -> fs_process:
 //        - PENDING (首包) : 分配 16 字节 *pme 记录首/末包时间，返回 GIVEME
 //        - DATA    (后续包): 更新末包时间，返回 GIVEME
-//        - CLOSE   (流结束): fs_on_close  读平台累计字节/包数、算时长、MAAT 匹配、写入本线程窗口，返回 DROPME
+//        - SSL / QUIC 协议回调独立于上述状态，在 ClientHello 时将首个有效 SNI 写入 bridge
+//        - CLOSE   (流结束): fs_on_close  读累计字节/包数和 SNI、算时长、MAAT 匹配、写入本线程窗口
 //   3. FLOWSKETCH_DESTROY 收拢各线程 EOF 统计，等后台线程合并尾窗，再检查 Kafka 是否还有未确认的批次。
 // ============================================================================
 
@@ -21,12 +22,13 @@
 #include <string.h>
 #include <stdexcept>
 #include <sys/time.h>
+#include <utility>
 
 #define FLOWSKETCH "flowsketch"
 
 // -------------------- 资源归属 --------------------
 
-// 每条流只需保存首末包时间。包数和字节数由平台的 project 提供。
+// TCP_ALL / UDP 的 pme 只保存首末包时间。包数和字节数由平台的 project 提供。
 struct fs_flow_time_t
 {
     uint64_t first_us;
@@ -44,6 +46,7 @@ struct fs_thread_t
     uint64_t reused = 0;
     uint64_t reason_missing = 0, time_estimated = 0, time_missing = 0, dumpfile = 0;
     uint64_t tcp = 0, udp = 0, no_project = 0, scan_errors = 0;
+    uint64_t tls_sni = 0, quic_sni = 0, sni_errors = 0;
     uint64_t tcp_callbacks = 0, retrans = 0, unordered = 0, reordered = 0;
 };
 
@@ -56,6 +59,7 @@ struct fs_runtime_t
     std::vector<fs_thread_t> threads;
     int tcp_id = -1;
     int udp_id = -1;
+    int sni_bridge_id = -1;
     bool probe_tcp = false;
     bool live = false;
     std::string output;
@@ -294,8 +298,15 @@ static void fs_on_close(streaminfo *stream, void **pme, int thread, void *packet
         return;
     }
 
-    // record 保存本次统计需要的地址和端口。MAAT 仍使用当前回调的 stream 匹配规则。
+    // 三种归窗路径共用同一份流记录。MAAT 仍使用当前回调的 stream 匹配规则。
     fs_read_address(stream, &record);
+    if (!fs_sni_read(g_fs->sni_bridge_id, stream, &record))
+        ++ctx->sni_errors;
+    else if (!record.sni.empty())
+    {
+        if (tcp) ++ctx->tls_sni;
+        else ++ctx->quic_sni;
+    }
     bool ok = fs_maat_scan(&g_fs->maat, &g_fs->plan, worker, stream, thread);
     if (!ok) ++ctx->scan_errors;
     if (eof)
@@ -311,9 +322,9 @@ static void fs_on_close(streaminfo *stream, void **pme, int thread, void *packet
     {
         // 离线回放特殊场景：四元组被新连接复用时，Sapp 先回调旧流 CLOSE（不带包），紧接着才回调新流 PENDING（带新 SYN 包）。
         // 先把旧流暂存在 ctx->previous，等下一条同四元组首包进来时，用新 SYN 的时间戳给旧流精准归窗。
-        ctx->pending = true;
-        ctx->previous = record;
+        ctx->previous = std::move(record);
         ctx->match_ok = ok;
+        ctx->pending = true;
     }
     else
     {
@@ -322,7 +333,7 @@ static void fs_on_close(streaminfo *stream, void **pme, int thread, void *packet
     }
 }
 
-// -------------------- Sapp 的四个 C 入口 --------------------
+// -------------------- Sapp 回调入口 --------------------
 
 static UCHAR fs_process(streaminfo *stream, void **pme, int thread, void *packet, bool tcp)
 {
@@ -393,6 +404,26 @@ extern "C" UCHAR FLOWSKETCH_UDP_ENTRY(streaminfo *stream, void **pme, int thread
     return fs_process(stream, pme, thread, packet, false);
 }
 
+static UCHAR fs_client_hello(stSessionInfo *session, int thread, streaminfo *stream, bool tls)
+{
+    if (g_fs && thread >= 0 && (size_t)thread < g_fs->threads.size() &&
+        !fs_sni_capture(g_fs->sni_bridge_id, stream, session, tls))
+        ++g_fs->threads[thread].sni_errors;
+    return PROT_STATE_GIVEME;
+}
+
+extern "C" UCHAR FLOWSKETCH_SSL_ENTRY(stSessionInfo *session, void **, int thread,
+                                       streaminfo *stream, void *)
+{
+    return fs_client_hello(session, thread, stream, true);
+}
+
+extern "C" UCHAR FLOWSKETCH_QUIC_ENTRY(stSessionInfo *session, void **, int thread,
+                                        streaminfo *stream, void *)
+{
+    return fs_client_hello(session, thread, stream, false);
+}
+
 static void fs_runtime_free(fs_runtime_t *runtime)
 {
     if (!runtime) return;
@@ -456,8 +487,16 @@ extern "C" int FLOWSKETCH_INIT(void)
             !fs_maat_init(&runtime->maat, threads, runtime->log_handle))
             throw std::runtime_error("Sapp project or MAAT initialization failed");
 
+        runtime->sni_bridge_id = fs_sni_init();
+        if (runtime->sni_bridge_id < 0)
+            throw std::runtime_error("FLOWSKETCH_SNI bridge creation or free callback registration failed");
+        MESA_handle_runtime_log(runtime->log_handle, RLOG_LV_INFO, FLOWSKETCH,
+                                "FS SNI bridge=FLOWSKETCH_SNI id=%d", runtime->sni_bridge_id);
         runtime->threads.resize(threads);
         fs_start_windows(runtime, threads);
+        MESA_handle_runtime_log(runtime->log_handle, RLOG_LV_INFO, FLOWSKETCH,
+                                "FS enable_accuracy=%d reference=%s", int(out.enable_accuracy),
+                                out.enable_accuracy ? (runtime->output + ".reference.jsonl").c_str() : "off");
         g_fs = runtime;   // 所有步骤成功后才允许报文回调访问
         MESA_handle_runtime_log(runtime->log_handle, RLOG_LV_INFO, FLOWSKETCH,
                                 "FS ready workers=%d revision=%u window_s=%u policies=%zu filters=%zu",
@@ -490,6 +529,9 @@ static void fs_finish_thread(fs_thread_t *ctx, unsigned thread)
     if (ctx->reused)
         MESA_handle_runtime_log(g_fs->log_handle, RLOG_LV_INFO, FLOWSKETCH,
                                 "FS worker=%u reuse_close=%" PRIu64, thread, ctx->reused);
+    MESA_handle_runtime_log(g_fs->log_handle, RLOG_LV_INFO, FLOWSKETCH,
+                            "FS sni worker=%u tls_close=%" PRIu64 " quic_close=%" PRIu64
+                            " store_errors=%" PRIu64, thread, ctx->tls_sni, ctx->quic_sni, ctx->sni_errors);
     int level = worker->errors || ctx->scan_errors ? RLOG_LV_FATAL : RLOG_LV_INFO;
     MESA_handle_runtime_log(g_fs->log_handle, level, FLOWSKETCH,
                             "FS worker=%u tcp_close=%" PRIu64 " udp_close=%" PRIu64

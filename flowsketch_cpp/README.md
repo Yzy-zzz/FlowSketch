@@ -1,6 +1,6 @@
 # FlowSketch 单节点统计插件
 
-当前配置为 **revision 2**。23 个开关控制 28 个业务输出，字段、存储和合并方式见[设计文档附录](../docs/FlowSketch_设计文档.md#附录-指标字段与合并公式)。
+当前配置为 **revision 3**。25 个开关控制 30 个业务输出，字段、存储和合并方式见[设计文档附录](../docs/FlowSketch_设计文档.md#附录-指标字段与合并公式)。
 
 在 Sapp 的 TCP_ALL 与 UDP 关闭回调中读取 project。先用 MAAT 扫描地址和端口，把规则编号映射到策略槽位。写入窗口时先更新系统槽 0，再按槽位排序去重，分别更新命中策略。
 
@@ -16,12 +16,13 @@
 
 | 路径 | 作用 |
 |---|---|
-| [bin/conflist.inf](bin/conflist.inf) | 隔离回放的完整加载清单，FlowSketch 注册到 `[business]` |
-| [bin/flowsketch.inf](bin/flowsketch.inf) | 声明 so、启停函数、TCP_ALL 与 UDP 入口 |
+| [bin/conflist.inf](bin/conflist.inf) | 隔离回放加载 SSL、QUIC 协议插件和 FlowSketch 业务插件 |
+| [bin/flowsketch.inf](bin/flowsketch.inf) | 声明 so、启停函数、TCP_ALL、UDP 和两种 ClientHello 入口 |
 | [bin/flowsketch.conf](bin/flowsketch.conf) | MESA 分段主配置，控制时钟、窗口、输出、版本和系统指标 |
 | [bin/policies.json](bin/policies.json) | 每条策略的指标，以及 IPv4 地址、端口过滤条件和策略编号的对应关系 |
-| [src/flowsketch.h](src/flowsketch.h) | 可以被 C99 包含的四个入口声明。C++ 编译时使用 C 链接 |
+| [src/flowsketch.h](src/flowsketch.h) | 可以被 C99 包含的六个入口声明。C++ 编译时使用 C 链接 |
 | [src/flowsketch.cpp](src/flowsketch.cpp) | 管理 Sapp 生命周期和流私有状态，读取时间、地址与双向累计值 |
+| [src/flowsketch_sni.cpp](src/flowsketch_sni.cpp) | 从 SSL 和 QUIC 的 ClientHello 读取 SNI，规范化后用 Sapp bridge 保存到 CLOSE |
 | [src/flowsketch_config.cpp](src/flowsketch_config.cpp) | 初始化时加载配置，检查策略编号、指标、结果容量，建立规则到策略槽位的映射 |
 | [src/flowsketch_maat.cpp](src/flowsketch_maat.cpp) | 独立 MAAT 实例，每次扫描后清理中间状态 |
 | [src/flowsketch_stats.cpp](src/flowsketch_stats.cpp) | 系统及策略分发、计数、直方图、去重和状态合并 |
@@ -35,21 +36,24 @@
 
 ## 构建和注册
 
-仅在 `10.26.22.70` 的 `yzy_tf_filter` 容器内编译、测试和回放。构建需要 C++11、CMake、Python、MESA SDK（含 MAAT、cJSON 和 librdkafka）。集成回放另外需要 Sapp 运行基线、配套抓包、GDB 以及网络和 IPC 隔离权限。仓库不包含 Sapp、SDK 或抓包。
+仅在 `10.26.22.70` 的 `yzy_flowsketch` 容器内编译、测试和回放。构建需要 C++11、CMake、Python、MESA SDK（含 MAAT、cJSON 和 librdkafka）。回放需要 Sapp 运行基线以及网络和 IPC 隔离权限。当前镜像的 GCC 为 4.8.5。没有 `ctest` 时，[工作区脚本](scripts/workspace.sh)直接执行同一组 5 项测试。
 
 在 Windows 的 `flowsketch_cpp/` 下使用 Python 3 和 Paramiko。先在用户的 SSH `known_hosts` 中核对 JumpServer 主机密钥。下列命令默认交互读取口令，也可传入 `--key` 指定现有 SSH 私钥，或由调用进程提供 `FLOWSKETCH_JUMP_PASSWORD`。不要把凭据放入仓库、命令行或日志。
 
 ```powershell
 python -B sync.py inspect
-python -B sync.py test
+python -B sync.py smoke
 ```
 
-`inspect` 只读核验 SSH 服务端、容器、挂载、网络模式、工作目录与 overlayfs。`sync` 核验后在内存中打包的源码通过 SSH 会话直接传入容器工作区，校验 SHA-256 后持锁安装，包括 `wire/` 和已解压的 DataSketches。`test` 执行同样的同步，再依次做完整回放、1 秒平台时钟回放、wire 构建、mock 发送和输出开关测试，不执行共享 Kafka 发送。单独使用 `pack` 可在本地生成已忽略的 `flowsketch.zip`，不会覆盖已有文件。
+`inspect` 只读核验 SSH 服务端、容器、挂载、网络模式、工作目录与 overlayfs。`sync` 在核验后按需创建 `/home/yzy/flowsketch`，将内存中打包的源码通过 SSH 会话直接传入容器工作区，校验 SHA-256 后持锁安装。
+
+- 当前镜像没有历史抓包。用 `smoke` 同步、构建并运行 5 项测试，再在隔离副本中生成 [TLS、QUIC 和 DNS 样本](tests/smoke.py)，核对单线程和双线程的 SNI 命中数、流数、包数、字节数及报表。结果在 `sapp_run/log/smoke-1/` 和 `smoke-2/`。全程关闭 Kafka。
+- `python -B sync.py test` 保留完整回归，需要 GDB 和只读基线里的 `wiki-zh.pcap`、`dns.pcap`、`http.pcap`、`pcap/http_base_ipv6.pcap`、`merged_all.pcap`。它还会运行平台时钟、wire 构建、模拟发送和输出开关测试。缺少样本时会明确报错。
 
 | 环境变量 | 默认值 | 用途 |
 |---|---|---|
 | `FLOWSKETCH_ROOT` | `/home/yzy/flowsketch` | 容器内的源码目录，需使用物理绝对路径 |
-| `FLOWSKETCH_CONTAINER_HOST` | `yzy_tf_filter` | 预期的容器主机名，脚本会核对当前主机名 |
+| `FLOWSKETCH_CONTAINER_HOST` | `yzy_flowsketch` | 预期的容器主机名，脚本会核对当前主机名 |
 | `FLOWSKETCH_TOOLCHAIN_BIN` | `/opt/rh/devtoolset-11/root/usr/bin` | 编译器目录，不存在时使用系统 `PATH` |
 | `FLOWSKETCH_SAPP_BASE` | `/home/mesasoft/sapp_run` | 独立的只读 Sapp 基线，不能与工作区互相包含 |
 
@@ -57,13 +61,13 @@ python -B sync.py test
 
 ```bash
 cd "${FLOWSKETCH_ROOT:-/home/yzy/flowsketch}"
-bash scripts/replay.sh
+bash scripts/replay.sh --smoke
 ```
 
 - [默认配置](bin/flowsketch.conf) 开启统计和封窗 JSONL（`output_to_log=1`），关闭 Kafka 和 WAL（`send_kafka_flag=0`、`wal_enabled=0`）。单开 Kafka 使用内存队列，重启后无法补发。两者都开时，整批确认后才删除 WAL。单开 WAL 时只导出文件。启用 Kafka 或 WAL 都需要提供 `FLOWSKETCH_WIRE_OBS` 和 `FLOWSKETCH_WIRE_NODE`。
 - 开启发送时，在运行目录的 `flowsketch_conf/flowsketch.conf` 的 `[KAFKA]` 段填写 `kafka_brokers`（多个 `host:port` 用英文逗号分隔）和 `kafka_topic`（Part 与 Seal 共用）。启动时读取并记录到 `log/flowsketch.log`，与 Flink 的 `--brokers`、`--topic` 对齐。回放仅允许 `10.26.22.71:9092` 和 `flowmind.metrics.test.v1`。旧单文件 JSON 同时缺省两个字段时沿用该测试目标。WAL 按观测和节点恢复，换目标前应先确认旧批次已发完。
 - 安装、回放和手工调试都用 `.flowsketch.lock` 互斥。不要删除锁文件。每轮回放前将上轮的构建日志、`log/` 和运行摘要移入 `history/<UTC时间>.<随机后缀>/`，保留源码和构建路径。历史记录不自动清理。
-- 调试已安装的插件时，脚本会在网络和 IPC 隔离的副本中启动 GDB，预设挂起断点模式及 `-d -r wiki-zh.pcap` 参数。
+- 调试脚本会在网络和 IPC 隔离的副本中启动 GDB，优先使用 `wiki-zh.pcap`，缺少该文件时使用 `smoke.pcap`。
 
 ```bash
 cd "${FLOWSKETCH_ROOT:-/home/yzy/flowsketch}"
@@ -75,9 +79,21 @@ break FLOWSKETCH_TCP_ENTRY
 run
 ```
 
-在 GDB 中也可以显式执行 `r -d -r wiki-zh.pcap`。调试会写副本的顶层日志，回归对账请看按样本保存的目录。
+在 GDB 中也可以显式执行 `r -r smoke.pcap`。调试会写副本的顶层日志，回归对账请看按样本保存的目录。
 
-在实验根目录内，CMake 把共享库和插件描述安装到 `sapp_run/plug/business/flowsketch/`。回放脚本将 [加载清单](bin/conflist.inf) 复制到这个副本的 `sapp_run/plug/conflist.inf`，由 `etc/sapp.toml` 的 `cfg_file_plug_list` 引用。禁止将这份只有一个插件的清单覆盖到原运行目录。原目录只作为 Sapp、配置和抓包的只读来源。回放使用隔离网络、IPC 和单独日志目录。
+在实验根目录内，CMake 把共享库和插件描述安装到 `sapp_run/plug/business/flowsketch/`。[回放脚本](scripts/workspace.sh) 将基线的 `plug/protocol/ssl/`、`plug/protocol/quic/` 和项目[加载清单](bin/conflist.inf) 复制到隔离副本，`etc/sapp.toml` 的 `cfg_file_plug_list` 指向副本的 `plug/conflist.inf`。协议配置来自 `conf/ssl/` 和 `conf/quic/`。原运行目录只读，回放使用隔离网络、IPC 和单独日志目录。
+
+### 从 ClientHello 到 CLOSE
+
+新镜像的 `conf/quic/main.conf` 默认写有 `QUIC_PORT_LIST=0-65535;`。同一条 UDP/443 测试流在该设置下没有取得 SNI，显式指定 `443;` 后取得。回放脚本只在项目副本中替换这条默认值，测试范围限于 UDP/443。原始配置保持不变。副本还为 FlowSketch 增加了单独的日志规则，以保留 INFO 和调试记录。
+
+1. 初始化时创建专用的 `FLOWSKETCH_SNI` bridge 并注册释放回调。Sapp 对同名 bridge 复用 ID，只允许一个释放回调。若名称已被占用，FlowSketch 会报告初始化失败。
+2. `FLOWSKETCH_SSL_ENTRY` 从 `ssl_stream::stClientHello->server_name` 读取 TLS SNI，`FLOWSKETCH_QUIC_ENTRY` 从 `quic_info::client_hello->sni` 读取 QUIC SNI。每条流只保存首个有效值。ASCII 名称转小写并去掉一个末尾根点，国际化域名需已采用 A-label。空名、非法标签、过长名称和 IP 字面量跳过。遇到重复 ClientHello 时保留原值。
+3. TCP_ALL 和 UDP 在最终 CLOSE 时通过同一 ID 取值，复制到 `fs_record_t::sni`。例如 `WWW.Example.TEST.` 得到 `www.example.test`。未取得 SNI 时该字段为空，流量照常统计。四元组复用时旧记录带着自己的副本等待归窗。写入失败由插件释放，成功后由 Sapp 在销毁流时调用释放回调。
+
+在 `log/flowsketch.log` 查 `FS sni worker=`。每个工作线程的 `tls_close` 和 `quic_close` 分别统计关闭时带有效 SNI 的 TCP 和 UDP 流数，`store_errors` 统计内存分配或写入 bridge 失败的次数。启用排名后，本地 JSONL 和 V1 的候选表会包含规范化域名。只需要去重数时，可在系统和策略中关闭排名。
+
+`python -B sync.py smoke` 会对两个合成样本核对系统和策略结果。首个样本单、双线程输出相同，`example.com` 为 1,242 B，`flowsketch.example` 为 295 B。第二个样本让 TLS 的 `EXAMPLE.COM.` 与 QUIC 的 `example.com` 分别由两个线程处理，期望去重为 1，榜首为 1,531 B。71 B 的 DNS 流只计入普通指标。第二次回放仅在隔离副本临时开启 WAL，校验 `sapp_run/log/shared-sni/` 下的 Part、Seal 和报表，随后恢复配置。样本只覆盖部分分钟，`window_flags=64`。
 
 ## 修改配置
 
@@ -88,8 +104,9 @@ CMake 将主配置、策略文件和 MAAT 表定义一起安装到副本的 `flo
 | 回放或在线统计 | `[MODE]` 的 `run_mode` 取 0 或 1。脚本显式设置的 `FLOWSKETCH_CLOCK` 优先 |
 | 窗口宽度和线程缓存 | `[WINDOW]` 的 `window_s`、`max_windows` |
 | 本地报表、Kafka、WAL | `[KAFKA]` 的三个独立开关，默认依次为 1、0、0 |
-| 配置版本和排名容量 | `[METRICS]` 的 `revision`、`lg_max_map_size`。使用 V1 输出时窗口固定为 60 秒，容量参数固定为 12 |
-| 系统行输出项 | `[SYSTEM]` 中保留全部 23 个 `enable_*` 键，用 0 关闭单项，至少开启一项。排名开启时要填 `top_n` |
+| 配置版本和排名容量 | `[METRICS]` 的 `revision`、`lg_max_map_size`。使用 V1 输出时窗口固定为 60 秒，IP 排名容量参数固定为 12，SNI 独立固定为 10 |
+| 精确对照 | `[METRICS]` 的 `enable_accuracy` 默认为 0。实验时改为 1，重启 Sapp 生效，详见[误差对照](#全部-30-项指标的误差对照) |
+| 系统行输出项 | `[SYSTEM]` 模板有 25 个 `enable_*` 键，用 0 关闭单项，至少开启一项。旧配置缺少两个 SNI 开关时按关闭处理。排名开启时要填 `top_n` |
 | 策略行输出项和匹配条件 | 在 [policies.json](bin/policies.json) 中编辑 `policies` 和 `filters`。策略的指标名不带 `enable_` 前缀 |
 
 例如将 `[SYSTEM]` 下的 `enable_avg_bps` 改为 0，只关闭本地系统行的比特率，策略 1002 的 `avg_bps` 仍由它自己的 `metrics` 决定。Flink 会根据收到的基础计数计算派生项。修改统计口径时同步更新各节点的版本号。
@@ -106,18 +123,62 @@ CMake 将主配置、策略文件和 MAAT 表定义一起安装到副本的 `flo
 - 源、目的 IP 去重分别为 IPv4 和 IPv6 维护 Apache DataSketches HLL_4（lgK=12），跨线程先 Union，再合计两个地址族的估值。端口去重使用 65536 位位图。TopN 用字节加权 Frequent Items，先合并全部草图，再按估值排序，返回候选上下界、最大误差和边界确定性。IP 键是地址族加网络序十六进制，例 `4:c0a86bd4`。
 - [Apache 官方发布页](https://datasketches.apache.org/docs/Community/Downloads.html) 的 [5.3.1 源码包](https://downloads.apache.org/datasketches/cpp/5.3.1/apache-datasketches-cpp-5.3.1-src.zip) 是本项目 [DataSketches 头文件](third_party/datasketches) 的来源。同步直接使用仓库内的文件，包括 common、fi、hll 的所需头文件目录及 LICENSE、NOTICE。构建使用 C++11，不需要修改 Sapp 或安装 DataSketches 动态库。
 
-### revision 2 新增指标
+### 指标配置
 
-系统启用全部 23 个可选项。`totals` 含 3 项，`directions` 含 4 项，其余 21 个开关分别对应一项。策略共用同一份指标注册表，可选择子集，未选中的字段不会输出。
+系统启用全部 25 个可选项。`totals` 含 3 项，`directions` 含 4 项，其余 23 个开关分别对应一项。策略共用同一份指标注册表，可选择子集，未选中的字段不会输出。使用 Kafka 前先升级 Flink 的状态表和合并逻辑，再对齐各采集节点的配置版本。
 
 | 配置项 | 口径 |
 |---|---|
 | `avg_bps`、`avg_pps` | 已结束流的原始位数或包数除以 `window_s`。`rate_status=observed_window` 表示可计算，`partial_window` 表示窗口不完整，`invalid` 表示统计对象无效。后两种情况下均值和速率均为 null |
 | `network_protocol_bytes`、`network_protocol_packets` | 键为 `(IP 版本 << 8) + 传输协议号` 的十进制字符串，1030、1041、1542、1553 依次表示 IPv4 TCP、IPv4 UDP、IPv6 TCP、IPv6 UDP。仅输出非空组 |
 | `distinct_src_ip_v4`、`distinct_src_ip_v6`、`distinct_dst_ip_v4`、`distinct_dst_ip_v6` | 复用合计项的四个 HLL，分别输出估值 |
+| `distinct_domain_tls` | TLS 和 QUIC 共用一个 HLL_4（lgK=12），同域名跨协议去重，V1 状态 35 |
+| `top_sni_bytes` | 按首个有效 SNI 累加整条流的双向字节数。Frequent Items（lg=10）在合并后取前 N，V1 状态 23 |
 | `duration_hist`、`bytes_per_flow_hist`、`packets_per_flow_hist` | H1 直方图单位依次为 ms、B、包。合并 65 个桶之后计算 P50、P90、P95、P99 的整数闭区间。空样本的分位数为 null |
 
-当前配置的 1001 同时核对重叠规则、协议包数、源 IPv4 去重和字节分布。1002 与系统核对速率和时长分布，1003 验证未命中时的空分布。每流时长向下取整到毫秒后入桶，原 `duration_us` 累计值保留微秒精度。
+当前配置的 1001 同时核对重叠规则、协议包数、源 IPv4 去重、字节分布、SNI 去重和 SNI 第一名。1002 与系统核对速率和时长分布，1003 验证未命中时的空分布。每流时长向下取整到毫秒后入桶，原 `duration_us` 累计值保留微秒精度。
+
+### 全部 30 项指标的误差对照
+
+日常统计和精度实验使用同一个 `flowsketch.so`。在容器 `yzy_flowsketch` 的 `/home/yzy/flowsketch/sapp_run/flowsketch_conf/flowsketch.conf` 修改已有的 `[METRICS]` 段。`enable_accuracy = 0` 或缺省时不建精确表，也不写对照文件。改为 `1` 后重启 Sapp，启动日志会显示 `FS enable_accuracy=1 reference=...`。实验结束后将该项改回 `0`，下次启动恢复日常统计。
+
+精确对照只支持本地输出。保留 `output_to_log = 1`、`send_kafka_flag = 0` 和 `wal_enabled = 0`，其他组合会在初始化时报告配置冲突。此开关不改变时钟。实时采集用 `run_mode = 1`，也可在现有 GDB 会话中执行 `set environment FLOWSKETCH_CLOCK platform` 再 `run`。至少等一个完整的 60 秒窗口封窗。
+
+每个有数据的窗口封窗时，插件在普通报表旁写入 `flowsketch.jsonl.reference.jsonl`，两份文件按 `start_ms` 和 `id` 对齐。在线目录是 `sapp_run/log/session.XXXXXX/`，回放时默认写到 `sapp_run/log/`。查看本次运行日志中的路径，将下方的 `session.XXXXXX` 替换为对应目录。汇总脚本的参数是普通报表。
+
+```bash
+cd /home/yzy/flowsketch
+report=sapp_run/log/session.XXXXXX/flowsketch.jsonl
+python -B tests/check_flow_accuracy.py "$report"
+python -B tests/check_sni_accuracy.py "$report"
+```
+
+[精确表](src/flowsketch_reference.h)按同一批入窗的 CLOSE、策略和规范化 SNI 逐域名累计双向字节。[其他字段的精确统计](src/flow_reference.h)独立累加方向和协议计数，逐 IP 保存字节数，用集合统计端口，并将每流时长、字节和包数排序。封窗后释放该窗口的表。内存开销随未封窗的流数和不同键的数量增长，回放线程进度不齐时，待合并窗口的精确表也会留在内存中。对照文件只包含数值和排名，普通报表仍有排名键。
+
+全量脚本使用 revision 3 的全量系统配置，逐窗核对 30 项系统输出和各策略已启用的字段。总量、方向、协议分布、端口数、累计微秒要求精确一致。均值和速率按精确计数重新计算，并检查浮点误差。3 组直方图各比较 65 个桶，另外用排序后的第 `ceil(N × p)` 项核对 P50、P90、P95、P99 区间。时长按毫秒向下取整。区间覆盖正确仍可能存在较大宽度。去重误差的分母为零时单独核对空集。
+
+[全量对照](tests/check_flow_accuracy.py)和 [SNI 专项对照](tests/check_sni_accuracy.py)都排除首尾不完整窗，按非空窗口计算去重数的平均绝对相对误差。榜单按字节降序、同权重按键的字典序，分别核对入榜、名次、误差区间和返回项的字节误差。WAPE 为返回项绝对字节误差之和除以这些项真实字节之和。采集丢包、流重建、策略匹配和协议解析位于两条统计路径的共同上游，需另做验证。
+
+#### 独立的离线样本工具
+
+在 `yzy_flowsketch` 容器内的项目根目录执行。先按上文完成构建配置。下列命令只生成合成统计，不读取网卡或历史抓包。
+
+```bash
+source scripts/workspace.sh
+cmake --build build --target sni_accuracy -j2
+work=$(mktemp -d "$SRC/tmp/sni-accuracy.XXXXXXXX")
+(
+    cd "$work"
+    "$SRC/build/tests/sni_accuracy"
+    for f in synthetic-*.jsonl; do
+        [[ "$f" == *.reference.jsonl ]] && continue
+        echo "$f"
+        python -B "$SRC/tests/check_flow_accuracy.py" "$f"
+    done
+)
+```
+
+[合成测试](tests/sni_accuracy.cpp)分别生成 200、1,000、5,000 和 10,000 个不同域名，每档 10 个独立窗口。每个域名匹配一对不同的源、目的 IP，IPv4 和 IPv6 各占一半。模拟两个工作线程，各自按不同的随机顺序处理一次每个域名，每个线程给第 i 名贡献 `floor(10000000 / i)` 字节。另用相同的 5,000 个域名和相同的顺序，每个线程给第 i 名贡献 `10001 - i` 字节，观察流量接近时的排名误差。
 
 ## 验收和限制
 
@@ -130,7 +191,7 @@ CMake 将主配置、策略文件和 MAAT 表定义一起安装到副本的 `flo
 
 | 文件 | 内容 |
 |---|---|
-| `../build.log`、`exports.txt` | CMake 构建安装与四个 C 导出符号 |
+| `../build.log`、`exports.txt` | CMake 构建安装与六个 C 导出符号 |
 | `log/gdb/session.log` | 以 wiki-zh.pcap 回放，核对 TCP 入口断点、源码行号与退出状态 |
 | `log/plugin.log` | Sapp 加载的库路径、初始化及回调注册结果 |
 | `log/__log_flowsketch_log.YYYY-MM-DD` | 本版 Sapp 写出的 MESA 原始运行日志。FlowSketch 与 MAAT 共用文件，通过模块名区分。常规回放结束后原文件移入 `log/<样本名>/` |
@@ -150,6 +211,7 @@ CMake 将主配置、策略文件和 MAAT 表定义一起安装到副本的 `flo
 grep -h ', flowsketch, ' log/__log_flowsketch_log.*
 cat log/pair-2/flowsketch.log
 grep 'FS probe' log/tcp-repeat/flowsketch.log
+grep 'FS sni worker=' log/sni/flowsketch.log
 ```
 
 [回放脚本](scripts/workspace.sh) 在进程退出后才提取模块记录。手工运行 Sapp 时，顶层 `log/flowsketch.log` 可能仍是上次回放的快照。只有创建日志句柄失败时，插件直接向标准错误输出原因。统计数据与封窗记录单独写 JSONL。
@@ -158,9 +220,11 @@ grep 'FS probe' log/tcp-repeat/flowsketch.log
 
 ### 样本与对账
 
+[sni_test](tests/sni_test.cpp) 用模拟 bridge 检查首值、长度边界、重复回调、写入失败和释放后的记录。隔离回放在 `pair.pcap` 上追加一个 [RFC 9001 附录 A.2 的 QUIC Client Initial](https://www.rfc-editor.org/rfc/rfc9001.html#section-a.2)，生成 `sni.pcap`。单线程回放共 3 流、687 包、615,097 字节，日志为 `FS sni worker=0 tls_close=1 quic_close=1 store_errors=0`。在 `fs_on_close` 读取 bridge 后检查 `record.sni`，TLS 为 `zh.wikipedia.org`，QUIC 为 `example.com`，普通 DNS 为空串。
+
 基准样本 `pair-1` 和 `pair-2` 使用 wiki-zh 与 dns，预期 2 流、686 包、613855 字节。修改测试策略时同步调整 [验收断言](tests/check.py)。另用 `http`、`http_base_ipv6` 和 `mixed` 验证多插件共存。容器自带的 libpcap 不接受多个接口抓取长度不同的 pcapng，[转换脚本](tests/mixed.py) 在隔离目录生成经典 pcap，保留帧、原始长度和微秒时间。对账覆盖以太网及 VLAN 上 IPv4/IPv6 直接承载的 TCP 和 UDP，不解析 IPv6 扩展头。
 
-[长回放对账](tests/check_long.py)按下一条 SYN 和文件末包时间从抓包推导每流归窗。两个三小时样本均覆盖 181 个时间窗，其中 178 个数据窗、3 个空窗。基准组合还通过 [check.py](tests/check.py) 核对系统全部 28 项和三个策略的字段集合。
+[长回放对账](tests/check_long.py)按下一条 SYN 和文件末包时间从抓包推导每流归窗。历史回放的两个三小时样本均覆盖 181 个时间窗，其中 178 个数据窗、3 个空窗。新版 [check.py](tests/check.py) 会核对系统全部 30 项和三个策略的字段集合，当前镜像缺少该组历史抓包。
 
 ### 覆盖率怎么判断
 

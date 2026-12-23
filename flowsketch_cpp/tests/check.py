@@ -4,7 +4,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'scripts'))
 from flowsketch_config import read_profile, read_policies, system_metrics
 with open("log/flowsketch.log") as f:
     log = f.read()
-assert "FS ready workers=%s revision=2" % sys.argv[1] in log
+assert "FS ready workers=%s revision=3" % sys.argv[1] in log
 assert "FS windows=1 hits=4 errors=0 valid=1" in log
 reports = [json.loads(line) for line in open("log/flowsketch.jsonl")]
 assert len(reports) == 4
@@ -20,13 +20,13 @@ for spec in [system_metrics(profile)] + plan["policies"]:
     for name in spec["metrics"]:
         fields.update(groups.get(name, [name]))
     if spec["id"] == 0:
-        assert len(spec["metrics"]) == 23 and len(fields) == 28
+        assert len(spec["metrics"]) == 25 and len(fields) == 30
     metadata = set(["revision", "start_ms", "window_s", "offline", "id", "complete", "window_flags"])
     if fields.intersection(["avg_bps", "avg_pps"]):
         metadata.add("rate_status")
     actual = set(rows[spec["id"]])
     assert actual == fields | metadata, (spec["id"], actual ^ (fields | metadata))
-print("PASS 23 switches, 28 system metrics and exact per-policy field sets")
+print("PASS 25 switches, 30 system metrics and exact per-policy field sets")
 for key, flows, packets, size in [(0,2,686,613855),(1001,1,684,613578),(1002,2,686,613855),(1003,0,0,0)]:
     r = rows[key]
     assert (r["flows"],r["packets"],r["bytes"]) == (flows,packets,size), r
@@ -40,6 +40,10 @@ assert s["distinct_src_port"]==s["distinct_dst_port"]==2
 assert s["top_src_ip_bytes"]["items"][0] == dict(key="4:c0a86bd4",estimate=613578,lower=613578,upper=613578)
 assert s["top_dst_ip_bytes"]["items"][0]["key"]=="4:0a1c084e"
 assert rows[1001]["top_src_ip_bytes"]["items"] == s["top_src_ip_bytes"]["items"][:1]
+for plan_id in (0, 1001):
+    assert abs(rows[plan_id]["distinct_domain_tls"] - 1) < 0.01
+    assert rows[plan_id]["top_sni_bytes"]["items"] == [
+        dict(key="zh.wikipedia.org",estimate=613578,lower=613578,upper=613578)]
 assert "avg_packet_length" not in rows[1001] and "top_src_ip_bytes" not in rows[1002]
 assert rows[1002]["avg_packet_length"]==s["avg_packet_length"] and rows[1003]["avg_packet_length"] is None
 def check_hist(h, unit, values):
@@ -68,7 +72,7 @@ def duration_ms(name):
             f.read(cap)
     return (stamps[-1]-stamps[0])//1000
 
-assert all(r["revision"]==2 for r in reports)
+assert all(r["revision"]==3 for r in reports)
 assert s["rate_status"]=="partial_window"
 assert s["avg_bps"] is None and s["avg_pps"] is None
 assert s["network_protocol_bytes"]=={"1030":613578,"1041":277}

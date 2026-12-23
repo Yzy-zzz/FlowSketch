@@ -10,7 +10,7 @@
 #include <vector>
 #include "flowsketch_sketch.h"
 
-// 每个配置开关占一位。totals 输出三项，directions 输出四项，共 28 项。
+// 每个配置开关占一位。totals 输出三项，directions 输出四项，共 30 项。
 enum fs_metric_t
 {
     FS_TOTALS          = 1u << 0,
@@ -35,7 +35,9 @@ enum fs_metric_t
     FS_DST_V6          = 1u << 19,
     FS_DURATION_HIST   = 1u << 20,
     FS_BYTES_HIST      = 1u << 21,
-    FS_PACKETS_HIST    = 1u << 22
+    FS_PACKETS_HIST    = 1u << 22,
+    FS_TLS_DOMAINS     = 1u << 23,
+    FS_TOP_SNI         = 1u << 24
 };
 
 // 与 flowsketch.seals.jsonl 的 flags 对应。一个窗口可以同时有多种状态。
@@ -65,6 +67,7 @@ struct fs_outputs_t
     bool output_to_log = true;
     bool send_kafka_flag = false;
     bool wal_enabled = false;
+    bool enable_accuracy = false;  // 实验用精确对照，只写本地
     std::string kafka_brokers;
     std::string kafka_topic;
     bool replay_only = false;  // 回放时还要核验 Kafka 元数据中返回的连接地址。
@@ -75,7 +78,7 @@ struct fs_plan_t
     unsigned revision;
     unsigned seconds;
     unsigned max_windows;  // 回放时每线程待移交窗口上限，实际限制在 2 至 4
-    unsigned lg_size;      // Frequent Items 表容量的 log2
+    unsigned lg_size;      // IP Frequent Items 表容量的 log2
     std::vector<fs_spec_t> specs;  // 下标是内部槽位，槽 0 永远给系统
     fs_outputs_t outputs;
     fs_filter_map_t slots;         // MAAT 条件编号 -> 一个或多个策略槽位
@@ -101,6 +104,7 @@ struct fs_record_t
     uint8_t transport = 0;      // TCP 为 6，UDP 为 17
     uint16_t sport = 0;
     uint16_t dport = 0;
+    std::string sni;           // 首个有效 TLS / QUIC SNI，空串表示未取得
 };
 
 struct fs_histogram_t
@@ -131,8 +135,8 @@ struct fs_stat_t
     bool complete = true;
 
     std::unique_ptr<fs_protocols_t> protocols;
-    std::unique_ptr<fs_top_t> sources, destinations;
-    std::unique_ptr<fs_hll_t> src4, src6, dst4, dst6;
+    std::unique_ptr<fs_top_t> sources, destinations, sni_bytes;
+    std::unique_ptr<fs_hll_t> src4, src6, dst4, dst6, tls_domains;
     std::unique_ptr<fs_ports_t> sports, dports;
     std::unique_ptr<fs_histogram_t> durations, flow_bytes, flow_packets;
 };
@@ -145,9 +149,11 @@ inline bool fs_stat_valid(const fs_stat_t &s)
            UINT64_MAX-s.c2s_packets >= s.s2c_packets;
 }
 
+struct fs_reference_t;
 struct fs_pane_t
 {
     std::vector<fs_stat_t> states;  // 与 plan.specs 一一对应
+    std::shared_ptr<fs_reference_t> reference;  // 仅在启用对照且有流时分配
     unsigned flags = 0;
 };
 

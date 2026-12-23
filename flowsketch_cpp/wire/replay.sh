@@ -6,11 +6,11 @@ test -z "$(find wire/build wire/run \( -type l -o \( -type f -links +1 \) \) -pr
 cmake -S . -B wire/build -DCMAKE_INSTALL_PREFIX="$PWD/wire/run" \
     -DCMAKE_CXX_COMPILER="$(which g++)" -DCMAKE_BUILD_TYPE=RelWithDebInfo >wire/build.log 2>&1
 cmake --build wire/build -j2 >>wire/build.log 2>&1
-(cd wire/build && ctest --output-on-failure)
+run_flowsketch_tests "$SRC/wire/build"
 cmake --install wire/build >>wire/build.log
 cd wire/run
 cp -R "$SRC"/sapp_run/{sapp,etc,conf,lib,pair.pcap,wiki-zh.pcap,dns.pcap,long-mixed.pcap} .
-cp "$SRC/bin/conflist.inf" plug/
+prepare_flowsketch_plugins
 mkdir -p dump crash
 python -B "$SRC/wire/outputs.py" 1 0 1
 python -B "$SRC/scripts/compile_plan.py"

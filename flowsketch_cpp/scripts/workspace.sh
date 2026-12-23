@@ -4,7 +4,7 @@ umask 077
 ulimit -c 0
 test -f /.dockerenv
 export FLOWSKETCH_ROOT="${FLOWSKETCH_ROOT:-/home/yzy/flowsketch}"
-export FLOWSKETCH_CONTAINER_HOST="${FLOWSKETCH_CONTAINER_HOST:-yzy_tf_filter}"
+export FLOWSKETCH_CONTAINER_HOST="${FLOWSKETCH_CONTAINER_HOST:-yzy_flowsketch}"
 test "$(hostname)" = "$FLOWSKETCH_CONTAINER_HOST"
 test "$FLOWSKETCH_ROOT" != /
 test "$(pwd -P)" = "$FLOWSKETCH_ROOT"
@@ -31,6 +31,26 @@ if [[ -d "$toolchain_bin" ]]; then
     export PATH="$toolchain_bin:$PATH"
 fi
 
+function run_flowsketch_tests() {
+    local build_dir="$1"
+    if command -v ctest >/dev/null; then
+        (cd "$build_dir" && ctest --output-on-failure)
+        return
+    fi
+    # The minimal Sapp image ships cmake without ctest. Follow the registered
+    # commands and working directories in src/ and tests/CMakeLists.txt.
+    echo "ctest unavailable, running the five tests directly"
+    (cd "$SRC" && python -B wire/three.py "$build_dir")
+    (
+        cd "$build_dir/tests"
+        ./stats_test
+        ./window_test
+        ./config_test "$SRC/bin/flowsketch.conf" "$SRC/bin/policies.json"
+        ./sni_test
+    )
+    echo "PASS: wire_three_nodes stats_test window_test config_test sni_test"
+}
+
 # Sapp writes a dated MESA file shared by FlowSketch and MAAT. Keep the raw file
 # with this sample, then extract only FlowSketch lines for the replay checks.
 function collect_flowsketch_log() {
@@ -42,6 +62,24 @@ function collect_flowsketch_log() {
         for file in "${files[@]}"; do
             mv -- "$file" "log/$sample/"
         done
+    fi
+}
+
+# Run from the private Sapp copy. All replay modes load the same two ClientHello parsers.
+function prepare_flowsketch_plugins() {
+    local base="${FLOWSKETCH_SAPP_BASE:-/home/mesasoft/sapp_run}" protocol
+    mkdir -p plug/protocol
+    for protocol in ssl quic; do
+        test -z "$(find "$base/plug/protocol/$protocol" -type l -print -quit)"
+        cp -R "$base/plug/protocol/$protocol" plug/protocol/
+    done
+    cp "$SRC/bin/conflist.inf" plug/conflist.inf
+    # Keep the parser's periodic statistics disabled in the isolated copy.
+    sed -i 's/^stat_cycle=.*/stat_cycle=0/' conf/ssl/ssl_main.conf
+    # The bundled QUIC parser misses UDP/443 with the image's 0-65535 setting.
+    # Only adjust that exact default in the replay copy for the test Initial.
+    if [[ -f conf/quic/main.conf ]]; then
+        sed -i 's/^QUIC_PORT_LIST=0-65535;$/QUIC_PORT_LIST=443;/' conf/quic/main.conf
     fi
 }
 

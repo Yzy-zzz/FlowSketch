@@ -33,6 +33,6 @@ flowchart LR
 
 `flowsketch_cpp/` 是仓库中的采集端源码目录。Sapp 加载 `plug/business/flowsketch/flowsketch.so`，配置放在 `flowsketch_conf/`。默认只写本地报表，Kafka 和 WAL 均关闭。共享 Kafka `10.26.22.71:9092` 仅允许使用 `flowmind.metrics.test.v1`，Flink 使用独立消费组。
 
-本目录是开发根目录。Windows 下在 `flink/` 运行离线构建，在 `flowsketch_cpp/` 运行 `python -B sync.py test` 同步并执行离线回归。C++ 编译、测试和 Sapp 回放仅在 `10.26.22.70` 的 `yzy_tf_filter` 容器内进行。工作区为 `/home/yzy/flowsketch`，只从 `/home/mesasoft/sapp_run` 读取基线，回放在工作区副本中隔离执行。这两组离线验证均无需连接共享 Kafka。
+本目录是开发根目录。Windows 下在 `flink/` 运行离线构建，在 `flowsketch_cpp/` 运行 `python -B sync.py smoke` 同步并执行合成样本回放。完整回归 `python -B sync.py test` 另需[历史抓包](flowsketch_cpp/README.md#构建和注册)。C++ 编译、测试和 Sapp 回放仅在 `10.26.22.70` 的 `yzy_flowsketch` 容器内进行。工作区为 `/home/yzy/flowsketch`，只从 `/home/mesasoft/sapp_run` 读取基线，回放在工作区副本中隔离执行。这两组离线验证均无需连接共享 Kafka。
 
 两端使用 [V1 协议](proto/flowsketch_v1.proto) 与 [状态表](proto/states.tsv)。修改协议时同步 `flowsketch_cpp/wire/` 下的副本，并重新生成 Flink 的 Java 绑定。仓库内的合成 WAL 保留 `FMW1` 文件头，离线单测可直接读取，无需启动 Kafka。

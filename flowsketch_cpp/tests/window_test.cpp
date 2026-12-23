@@ -63,6 +63,7 @@ int main()
     assert(a.before_stop==2 && a.incomplete==2);
     assert(read_all("clock.seals.jsonl").find("\"flags\":128")!=std::string::npos);
     assert(read_all("clock.jsonl").find("\"avg_pps\":0.033333")!=std::string::npos);
+    assert(!std::ifstream("clock.jsonl.reference.jsonl").good());
 
     // 第一条时间恰好为 0。中间整分钟只有线程 1 需要估算，两线程的计数都保留。
     plan.specs[0].metrics |= FS_AVG_LENGTH | FS_AVG_BYTES | FS_AVG_PACKETS | FS_AVG_BPS;
@@ -86,9 +87,12 @@ int main()
 
     // 线程 1 一直没有报文，线程 0 的旧窗必须写临时文件并完整读回。
     plan.specs[0].metrics |= FS_TOP_SRC | FS_SRC_IPS | FS_DST_PORTS | FS_PACKETS_HIST;
+    plan.specs[0].metrics |= FS_TLS_DOMAINS | FS_TOP_SNI;
+    row.sni = "spill.example";
     plan.specs[0].top = 1;
     row.src.family = row.dst.family = 4;
     row.src.bytes[3] = 7;
+    plan.outputs.enable_accuracy = true;
     fs_window_t *replay = fs_window_create(&plan, 2, "skew", NULL);
     for (unsigned i=0;i<360;++i) {
         fs_window_observe(replay, 0,uint64_t(i)*60000000);
@@ -97,16 +101,24 @@ int main()
     fs_window_missing(replay, 0,359*60000+1);
     fs_summary_t b = fs_window_finish(replay);
     fs_window_destroy(replay);
+    plan.outputs.enable_accuracy = false;
     assert(b.data==360 && b.high_water<=2 && b.spills>0);
     assert(b.errors==2 && !b.rejected && !b.late);
     assert(read_all("skew.seals.jsonl").find("\"flags\":4")!=std::string::npos);
     assert(read_all("skew.jsonl").find("\"rate_status\":\"observed_window\"")!=std::string::npos);
     std::ifstream rows("skew.jsonl");
-    std::string line;
+    std::ifstream references("skew.jsonl.reference.jsonl");
+    std::string line, exact;
     unsigned systems = 0;
     while (std::getline(rows, line))
     {
+        assert(std::getline(references, exact));
+        assert(exact.find("spill.example") == std::string::npos);
+        assert(exact.find("4:00000007") == std::string::npos);
         if (line.find("\"id\":0,") == std::string::npos) continue;
+        const std::string prefix = "{\"start_ms\":" + std::to_string(60000ULL * systems);
+        assert(exact.find(prefix + ",\"id\":0,\"flows\":1,\"bytes\":99,") == 0);
+        assert(exact.find("\"distinct\":1,\"top_count\":1,\"reported\":[{\"exact_bytes\":99,") != std::string::npos);
         ++systems;
         assert(line.find("\"distinct_src_port\"") == std::string::npos);
         assert(line.find("\"distinct_dst_port\":1,") != std::string::npos);
@@ -116,9 +128,12 @@ int main()
         double estimate = std::strtod(line.c_str() + pos + key.size(), NULL);
         assert(std::abs(estimate - 1.0) < 0.01);
         assert(line.find("\"key\":\"4:00000007\",\"estimate\":99,") != std::string::npos);
+        assert(line.find("\"distinct_domain_tls\":1") != std::string::npos);
+        assert(line.find("\"key\":\"spill.example\",\"estimate\":99,") != std::string::npos);
         assert(line.find("\"samples\":1,\"buckets\":[0,0,1,") != std::string::npos);
     }
     assert(systems == 360);
+    assert(!std::getline(references, exact));
 
     // Stall the timer while callbacks enter four different minutes.
     // The fourth cannot overwrite any of the three outstanding slots.

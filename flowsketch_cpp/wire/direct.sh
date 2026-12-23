@@ -12,14 +12,14 @@ build)
     cmake -S . -B "$root/build" -DCMAKE_INSTALL_PREFIX="$root/run" \
           -DCMAKE_CXX_COMPILER="$(which g++)" -DCMAKE_BUILD_TYPE=RelWithDebInfo
     cmake --build "$root/build" -j2
-    (cd "$root/build" && ctest --output-on-failure)
+    run_flowsketch_tests "$root/build"
     cmake --install "$root/build"
     ;;
 prepare)
     cd "$root/run"
     test ! -e sapp
     cp -R "$SRC"/sapp_run/{sapp,etc,conf,lib,long-mixed.pcap} .
-    cp "$SRC/bin/conflist.inf" plug/
+    prepare_flowsketch_plugins
     mkdir dump crash log
     # With no extra arguments, keep the installed configuration unchanged.
     python -B "$SRC/wire/outputs.py" "${@:3}"

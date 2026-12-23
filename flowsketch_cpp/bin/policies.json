@@ -4,7 +4,7 @@
       "id": 1001,
       "metrics": [
         "totals", "top_src_ip_bytes", "network_protocol_packets",
-        "distinct_src_ip_v4", "bytes_per_flow_hist"
+        "distinct_src_ip_v4", "bytes_per_flow_hist", "distinct_domain_tls", "top_sni_bytes"
       ],
       "top_n": 1
     },

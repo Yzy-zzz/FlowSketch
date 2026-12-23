@@ -5,7 +5,7 @@ import java.io.*;
 import java.util.*;
 import static flowsketch.metrics.Contract.*;
 
-/** Actual FMW1 files exported by wire/fixture.cpp, containing only synthetic addresses. */
+/** FMW1 exports from wire/fixture.cpp and the isolated synthetic Sapp replay. */
 final class Samples {
     static final Set<String> NODES = new TreeSet<>(Arrays.asList("node-0", "node-1", "node-2"));
 
@@ -19,7 +19,7 @@ final class Samples {
     }
 
     static List<byte[]> read(String node, int minute) throws IOException {
-        int start = minute * MINUTE;
+        long start = (long)minute * MINUTE;
         String name = "/samples/" + node + "-" + start + ".wal";
         return readWal(Objects.requireNonNull(Samples.class.getResourceAsStream(name), name), node, start);
     }

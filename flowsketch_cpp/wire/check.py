@@ -50,7 +50,7 @@ def unpack_values(b):
         out.append(n)
     return out
 
-def frames(buf):
+def frames(buf, revision=2):
     assert buf[:4] == b'FMW1'
     lane,ts,width = struct.unpack('>IQI',buf[4:20])
     assert lane == 1 and width == 60000
@@ -61,7 +61,7 @@ def frames(buf):
         raw = buf[i:i+size]
         assert 0 < size <= 262144 and len(raw)==size and crc(raw)==checksum
         f = fields(raw)
-        assert [one(f,k) for k in (1,6,7,8,9)] == [1,2,1,ts,width]
+        assert [one(f,k) for k in (1,6,7,8,9)] == [1,revision,1,ts,width]
         assert (10 in f) != (11 in f)
         yield raw,f
         i += size
@@ -75,7 +75,7 @@ for line in open('wire/states.tsv','rb'):
 def entry(buf, rows, seen):
     e = fields(buf)
     p,k = one(e,2),one(e,4)
-    assert one(e,1)==(2 if p else 1) and one(e,3)==2 and one(e,8)==1
+    assert one(e,1)==(2 if p else 1) and one(e,3)==rows[p]['revision'] and one(e,8)==1
     assert (p,k) not in seen
     seen.add((p,k))
     codec = one(e,7)
@@ -124,7 +124,7 @@ def check(path, workers=None):
         ts = int(os.path.basename(file).split('.')[0])
         seal = seals.pop(ts)
         seen = set()
-        for index,(raw,f) in enumerate(frames(data)):
+        for index,(raw,f) in enumerate(frames(data,seal['revision'])):
             seq += 1
             assert one(f,2)==b'lab-1' and one(f,3)==('sapp-'+workers).encode()
             if not epoch: epoch = one(f,4)
@@ -144,11 +144,16 @@ def check(path, workers=None):
                 assert rows[ts][p]['window_flags']==seal['flags']
                 for k,name in enumerate(('duration_hist','bytes_per_flow_hist','packets_per_flow_hist'),50):
                     assert ((p,k) in seen)==(name in rows[ts][p])
-            if 'pair-' in path:
-                assert set(k for p,k in seen if p==0)==set(registry)
+                for k,name in [(23,'top_sni_bytes'),(35,'distinct_domain_tls')]:
+                    assert ((p,k) in seen)==(name in rows[ts][p])
+            if 'pair-' in path or path.endswith('/shared-sni'):
+                expected = set(registry)
+                if 'top_sni_bytes' not in rows[ts][0]: expected.remove(23)
+                if 'distinct_domain_tls' not in rows[ts][0]: expected.remove(35)
+                assert set(k for p,k in seen if p==0)==expected
         entries += len(seen)
     assert not seals
-    try: list(frames(data[:-1]))
+    try: list(frames(data[:-1],seal['revision']))
     except (AssertionError,struct.error): pass
     else: raise AssertionError('truncated frame accepted')
     print('PASS',path,'windows',len(files),'frames',seq,'entries',entries)

@@ -52,7 +52,7 @@ int main(int argc,char **argv) {
     const char *root = getenv("FLOWSKETCH_ROOT");
     const char *expected_host = getenv("FLOWSKETCH_CONTAINER_HOST");
     if (!root || !*root) root = "/home/yzy/flowsketch";
-    if (!expected_host || !*expected_host) expected_host = "yzy_tf_filter";
+    if (!expected_host || !*expected_host) expected_host = "yzy_flowsketch";
     if (argc!=2 || access("/.dockerenv",F_OK) || gethostname(host,255) ||
         strcmp(host,expected_host) || !getcwd(cwd,sizeof(cwd)) || root[0]!='/' ||
         std::string(cwd).find(std::string(root)+"/wire/direct.")!=0 || !getenv("FLOWSKETCH_WIRE_NODE") ||

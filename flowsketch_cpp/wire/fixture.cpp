@@ -4,10 +4,53 @@
 #include <fstream>
 #include <sstream>
 
+// 同一域名在三个节点上均排第二，合并后应超过各节点的局部第一名。
+static void sni_samples(const std::string &root) {
+    const unsigned domains = FS_TLS_DOMAINS | FS_TOP_SNI;
+    fs_plan_t plan{3,60,2,12,{{0,FS_TOTALS|domains,1},{1001,domains,1},
+                              {1002,FS_TOTALS,0},{1003,domains,1}}, {}, {}};
+    for (unsigned i=0; i<3; ++i) {
+        std::string node = "sni-"+std::to_string(i);
+        fs_wire_t wire(plan,root+"/"+node,"lab-1",node.c_str());
+        fs_pane_t pane;
+        fs_record_t r;
+        r.transport = i == 1 ? 17 : 6;
+        r.sni = "shared.example";
+        r.c2s_bytes = 20;
+        r.s2c_bytes = 40;
+        r.c2s_packets = r.s2c_packets = 1;
+        fs_slots_t hits = {1,1,2};
+        fs_pane_account(&pane,&plan,&r,&hits,true);
+        hits = {2};
+        r.sni = "local-"+std::to_string(i)+".example";
+        r.c2s_bytes = 60;
+        fs_pane_account(&pane,&plan,&r,&hits,true);
+        r.sni.clear();
+        r.c2s_bytes = 760;
+        fs_pane_account(&pane,&plan,&r,&hits,true);
+        wire.emit(0,&pane,0);
+    }
+
+    // 单条 FI 填满 768 个 253 字节域名，系统和策略需分两帧完整传输。
+    fs_pane_t full;
+    fs_slots_t hits = {1};
+    for (unsigned i=0; i<768; ++i) {
+        fs_record_t r;
+        std::string n = std::to_string(i);
+        r.sni = n + std::string(63-n.size(),'a') + "." + std::string(63,'b') + "." +
+                std::string(63,'c') + "." + std::string(61,'d');
+        r.c2s_bytes = 1;
+        fs_pane_account(&full,&plan,&r,&hits,true);
+    }
+    fs_wire_t large(plan,root+"/long-sni","lab-1","long-sni");
+    large.emit(0,&full,0);
+}
+
 // Each node has the same second-ranked IP (60 B) and a unique winner (100 B).
 // Ports include 0 and 65535. All three nodes observe the same destination.
 int main(int argc, char **argv) {
     assert(argc==2);
+    sni_samples(argv[1]);
     unsigned flags = FS_TOTALS|FS_SRC_IPS|FS_TOP_SRC|FS_DST_PORTS|FS_BYTES_HIST;
     fs_plan_t plan{2,60,2,12,{{0,flags,1}},{}, {}};
     for (unsigned i=0;i<3;++i) {

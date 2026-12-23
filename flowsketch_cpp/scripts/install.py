@@ -9,7 +9,7 @@ import tempfile
 import zipfile
 
 ROOT = os.environ.get("FLOWSKETCH_ROOT") or "/home/yzy/flowsketch"
-CONTAINER_HOST = os.environ.get("FLOWSKETCH_CONTAINER_HOST") or "yzy_tf_filter"
+CONTAINER_HOST = os.environ.get("FLOWSKETCH_CONTAINER_HOST") or "yzy_flowsketch"
 CACHE = "flowsketch.zip"
 
 

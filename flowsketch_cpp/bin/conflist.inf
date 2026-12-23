@@ -1,6 +1,8 @@
 [platform]
 
 [protocol]
+./plug/protocol/ssl/ssl.inf
+./plug/protocol/quic/quic.inf
 
 [business]
 ./plug/business/flowsketch/flowsketch.inf

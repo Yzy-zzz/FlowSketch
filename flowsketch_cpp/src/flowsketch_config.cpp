@@ -49,8 +49,12 @@ static const fs_metric_name_t g_metrics[] =
     {"distinct_dst_ip_v6",        FS_DST_V6},
     {"duration_hist",             FS_DURATION_HIST},
     {"bytes_per_flow_hist",       FS_BYTES_HIST},
-    {"packets_per_flow_hist",     FS_PACKETS_HIST}
+    {"packets_per_flow_hist",     FS_PACKETS_HIST},
+    {"distinct_domain_tls",       FS_TLS_DOMAINS},
+    {"top_sni_bytes",             FS_TOP_SNI}
 };
+
+static const unsigned top_metrics = FS_TOP_SRC | FS_TOP_DST | FS_TOP_SNI;
 
 static void fs_require(bool valid, const char *message)
 {
@@ -62,11 +66,12 @@ static void fs_require(bool valid, const char *message)
 // SDK 的 uint 接口会把超范围的整数截成低 32 位。先按字符串读取，
 // 校验完整的十进制值再转换，避免错误的开关值被解释为 1。
 static unsigned fs_profile_number(const char *file, const char *section, const char *key,
-                                  unsigned low, unsigned high)
+                                  unsigned low, unsigned high, bool optional_switch = false)
 {
     char text[32] = {};
     int ret = MESA_load_profile_string_nodef(file, section, key, text, sizeof(text));
     std::string field = std::string("[") + section + "] " + key;
+    if (ret < 0 && optional_switch) return 0;
     if (ret < 0) throw std::runtime_error("missing " + field);
 
     char *end = NULL;
@@ -138,10 +143,11 @@ static void fs_validate_kafka(fs_outputs_t &out, bool platform)
                    "replay requires the approved [KAFKA] kafka_brokers and kafka_topic");
 }
 
-static unsigned fs_top_limit(const fs_plan_t *plan)
+static unsigned fs_top_limit(const fs_plan_t *plan, unsigned metrics)
 {
     // Frequent Items 的可用容量为物理容量的 75%，展示条数最多为 100。
-    return std::min(100u, 3u << (plan->lg_size - 2));
+    const unsigned lg_size = metrics & (FS_TOP_SRC | FS_TOP_DST) ? plan->lg_size : FS_SNI_LG_SIZE;
+    return std::min(100u, 3u << (lg_size - 2));
 }
 
 static void fs_read_profile(const char *file, fs_plan_t *plan, bool *live)
@@ -164,18 +170,21 @@ static void fs_read_profile(const char *file, fs_plan_t *plan, bool *live)
     // [METRICS] 系统统计与策略共用版本号和候选表容量。
     plan->revision = fs_profile_number(file, "METRICS", "revision", 1, 2147483647);
     plan->lg_size = fs_profile_number(file, "METRICS", "lg_max_map_size", 3, 16);
+    plan->outputs.enable_accuracy = fs_profile_number(file, "METRICS", "enable_accuracy", 0, 1, true);
 
     // [SYSTEM] 例如 enable_totals = 1 与策略中的 "totals" 使用同一个标志位。
     fs_spec_t system = {};
     for (const fs_metric_name_t &metric : g_metrics)
     {
         std::string key = std::string("enable_") + metric.name;
-        if (fs_profile_number(file, "SYSTEM", key.c_str(), 0, 1))
+        // 旧版配置没有 SNI 开关，沿用关闭状态。显式配置仍须严格校验。
+        bool optional = metric.flag == FS_TLS_DOMAINS || metric.flag == FS_TOP_SNI;
+        if (fs_profile_number(file, "SYSTEM", key.c_str(), 0, 1, optional))
             system.metrics |= metric.flag;
     }
     fs_require(system.metrics != 0, "[SYSTEM] enable at least one metric");
-    if (system.metrics & (FS_TOP_SRC | FS_TOP_DST))
-        system.top = fs_profile_number(file, "SYSTEM", "top_n", 1, fs_top_limit(plan));
+    if (system.metrics & top_metrics)
+        system.top = fs_profile_number(file, "SYSTEM", "top_n", 1, fs_top_limit(plan, system.metrics));
     plan->specs.push_back(system);
 }
 
@@ -223,7 +232,7 @@ static unsigned fs_metric_flag(const char *name)
     return 0;
 }
 
-static fs_spec_t fs_read_spec(cJSON *object, unsigned top_limit)
+static fs_spec_t fs_read_spec(cJSON *object, const fs_plan_t *plan)
 {
     fs_spec_t spec = {};
     spec.id = fs_number(fs_field(object, "id"), 0, 2147483647);
@@ -234,8 +243,8 @@ static fs_spec_t fs_read_spec(cJSON *object, unsigned top_limit)
         fs_require(flag && !(spec.metrics & flag), "unknown or repeated metric");
         spec.metrics |= flag;
     }
-    if (spec.metrics & (FS_TOP_SRC | FS_TOP_DST))
-        spec.top = fs_number(fs_field(object, "top_n"), 1, top_limit);
+    if (spec.metrics & top_metrics)
+        spec.top = fs_number(fs_field(object, "top_n"), 1, fs_top_limit(plan, spec.metrics));
     return spec;
 }
 
@@ -246,7 +255,7 @@ static void fs_read_policies(fs_plan_t *plan, cJSON *root)
     std::map<unsigned, unsigned> index;
     for (cJSON *item = fs_items(root, "policies"); item; item = item->next)
     {
-        fs_spec_t spec = fs_read_spec(item, fs_top_limit(plan));
+        fs_spec_t spec = fs_read_spec(item, plan);
         fs_require(spec.id && !index.count(spec.id), "duplicate/reserved policy id");
         index[spec.id] = plan->specs.size();
         plan->specs.push_back(spec);
@@ -285,6 +294,8 @@ static fs_outputs_t fs_legacy_outputs(cJSON *root)
     auto log = cJSON_GetObjectItem(root, "output_to_log");
     auto kafka = cJSON_GetObjectItem(root, "send_kafka_flag");
     auto wal = cJSON_GetObjectItem(root, "wal_enabled");
+    auto accuracy = cJSON_GetObjectItem(root, "enable_accuracy");
+    if (accuracy) out.enable_accuracy = fs_switch(accuracy, "enable_accuracy must be 0 or 1");
     if (log) out.output_to_log = fs_switch(log, "output_to_log must be 0 or 1");
     if (kafka) out.send_kafka_flag = fs_switch(kafka, "send_kafka_flag must be 0 or 1");
     if (wal) out.wal_enabled = fs_switch(wal, "wal_enabled must be 0 or 1");
@@ -319,7 +330,7 @@ static void fs_read_legacy_profile(cJSON *root, fs_plan_t *plan)
     plan->max_windows = fs_number(fs_field(root, "max_windows"), 1, 1440);
     plan->lg_size = fs_number(fs_field(root, "lg_max_map_size"), 3, 16);
     plan->outputs = fs_legacy_outputs(root);
-    fs_spec_t system = fs_read_spec(fs_field(root, "system"), fs_top_limit(plan));
+    fs_spec_t system = fs_read_spec(fs_field(root, "system"), plan);
     fs_require(system.id == 0, "system id must be zero");
     plan->specs.push_back(system);
 }
@@ -350,6 +361,9 @@ void fs_config_read(const char *profile_path, const char *policy_path, fs_plan_t
                    "expected FLOWSKETCH_CLOCK=replay or platform");
         platform = !strcmp(clock, "platform");
     }
+    const auto &out = config.outputs;
+    fs_require(!out.enable_accuracy || (out.output_to_log && !out.send_kafka_flag && !out.wal_enabled),
+               "enable_accuracy requires output_to_log=1, send_kafka_flag=0 and wal_enabled=0");
     if (config.outputs.send_kafka_flag) fs_validate_kafka(config.outputs, platform);
     *plan = std::move(config);
     *live = platform;

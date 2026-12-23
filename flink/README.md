@@ -19,7 +19,9 @@
 ```
 
 - `target/flowsketch-flink-0.1.0.jar` 的入口为 [flowsketch.metrics.MetricsJob](src/main/java/flowsketch/metrics/MetricsJob.java)。
-- `target/flowsketch-test.jar` 包含 9 份三节点合成 WAL、1 份质量标志样本和测试工具。样本由 [fixture.cpp](../flowsketch_cpp/wire/fixture.cpp) 生成。单测使用本地资源，无需连接 Kafka。
+- `target/flowsketch-test.jar` 包含 14 份合成 WAL 和测试工具。[fixture.cpp](../flowsketch_cpp/wire/fixture.cpp) 生成原有 9 份三节点样本、1 份质量标志样本和 3 份 SNI 样本。另 1 份来自 [Sapp 双线程同域名回放](../flowsketch_cpp/tests/smoke.py)。单测使用本地资源，无需连接 Kafka。
+
+配置 revision 3 新增 `distinct_domain_tls`（状态 35）和 `top_sni_bytes`（状态 23）。先更新消费端，再让采集端发送这两个状态。HLL 先求并集，排名先合并所有候选，最后按作业的 `--top` 取前 N 项。SNI 候选表使用 1,024 个槽位，IP 使用 4,096 个，规格不匹配时作业会拒绝该状态。三节点测试中 `shared.example` 在各节点均为第二，汇总后以 180 B 排第一，五分钟重复样本合计 900 B。
 
 ## 运行作业
 
@@ -48,7 +50,7 @@ java -cp 'target/flowsketch-flink-0.1.0.jar:target/flowsketch-test.jar' \
 
 插件在运行目录的 `flowsketch_conf/` 中读取 [flowsketch.conf](../flowsketch_cpp/bin/flowsketch.conf) 和 [policies.json](../flowsketch_cpp/bin/policies.json)。主配置的 `[KAFKA]` 段有三个开关 `output_to_log`、`send_kafka_flag`、`wal_enabled`，只接受 0 和 1，默认值为 `1 0 0`。开启 Kafka 或 WAL 时需要 `FLOWSKETCH_WIRE_OBS` 和 `FLOWSKETCH_WIRE_NODE`，回放脚本会提供这两个值。
 
-以下步骤仅供另行授权的在线联调。采集端在 `10.26.22.70` 的 `yzy_tf_filter` 容器中使用 `/home/yzy/flowsketch`，只读基线为 `/home/mesasoft/sapp_run`。隔离启动器只向插件提供到 `10.26.22.71:9092` 的专用连接。共享 Kafka 仅允许使用 `flowmind.metrics.test.v1`。
+以下步骤仅供另行授权的在线联调。采集端在 `10.26.22.70` 的 `yzy_flowsketch` 容器中使用 `/home/yzy/flowsketch`，只读基线为 `/home/mesasoft/sapp_run`。隔离启动器只向插件提供到 `10.26.22.71:9092` 的专用连接。共享 Kafka 仅允许使用 `flowmind.metrics.test.v1`。
 
 1. 按[采集端说明](../flowsketch_cpp/README.md#构建和注册)准备隔离环境及三小时样本。
 2. 按[直发脚本说明](../flowsketch_cpp/wire/README.md#direct-kafka-test)构建、验证并执行 `prepare`，记录输出的观测 ID 和节点。选择 `0 1 0` 仅发 Kafka，选择 `1 1 1` 同时保留本地报表和 WAL。

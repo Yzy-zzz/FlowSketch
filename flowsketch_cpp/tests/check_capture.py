@@ -42,7 +42,7 @@ def coverage(path):
             assert seal["kind"] in ("data", "empty") and seal["flags"] in (0, 64)
             start = seal["start_ms"]
             count = seal["count"]
-            assert count > 0 and seal["window_s"] == 60 and seal["revision"] == 2
+            assert count > 0 and seal["window_s"] == 60 and seal["revision"] == 3
             assert not spans or spans[-1][1] == start
             if seal["kind"] == "data":
                 assert count == 1

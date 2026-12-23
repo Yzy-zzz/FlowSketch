@@ -4,5 +4,7 @@ set -eu
 source scripts/workspace.sh
 cd sapp_run
 test -f plug/business/flowsketch/flowsketch.so
-test -f wiki-zh.pcap
-run_isolated gdb -q -nx -ex 'set breakpoint pending on' --args ./sapp -d -r wiki-zh.pcap
+capture=wiki-zh.pcap
+if [[ ! -f "$capture" ]]; then capture=smoke.pcap; fi
+test -f "$capture"
+run_isolated gdb -q -nx -ex 'set breakpoint pending on' --args ./sapp -r "$capture"

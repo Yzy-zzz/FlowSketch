@@ -18,7 +18,7 @@ for fixture in syn-1 syn-2 platform-1 pair-1 pair-2 long-mixed-1 long-mixed-2; d
         cmake --install "$root/build" --prefix "$suite/$fixture" >/dev/null
         cd "$suite/$fixture"
         cp -R "$SRC"/sapp_run/{sapp,etc,conf,lib,long-mixed.pcap} .
-        cp "$SRC/bin/conflist.inf" plug/
+        prepare_flowsketch_plugins
         cp "$SRC/sapp_run/log/$src/sapp.toml" etc/sapp.toml
         mkdir dump crash log
         python -B "$SRC/wire/outputs.py" 1 0 1

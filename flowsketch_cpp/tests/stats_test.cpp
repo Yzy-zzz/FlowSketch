@@ -85,9 +85,59 @@ static void add_rows(fs_pane_t *pane, const fs_plan_t *plan, unsigned i)
     fs_pane_account(pane, plan, &record, &matched, true);
 }
 
+static void test_sni_metrics()
+{
+    fs_plan_t p{3,60,2,12,{{0,FS_TLS_DOMAINS|FS_TOP_SNI|FS_TOTALS,1},
+                           {1,FS_TLS_DOMAINS,0},{2,FS_TOP_SNI,1},{3,FS_TOTALS,0}},{},{}};
+    fs_pane_t total;
+    for (unsigned i=0; i<2; ++i)
+    {
+        fs_pane_t part;
+        fs_record_t r;
+        r.transport = i ? 17 : 6;
+        r.c2s_bytes = 20;
+        r.s2c_bytes = 40;
+        fs_slots_t hits = {2,1,2,3};
+        fs_pane_account(&part, &p, &r, &hits, true);
+        assert(!part.states[0].sni_bytes && !part.states[0].tls_domains);
+        r.sni = "shared.example";
+        fs_pane_account(&part, &p, &r, &hits, true);
+        r.sni = "empty.example";
+        r.c2s_bytes = r.s2c_bytes = 0;
+        fs_pane_account(&part, &p, &r, &hits, true);
+        fs_pane_merge(&total, &p, &part);
+    }
+    const auto &s = total.states;
+    assert(s[0].complete && s[0].flows == 6 && s[0].c2s_bytes + s[0].s2c_bytes == 240);
+    assert(std::abs(fs_hll_count(s[0].tls_domains.get()) - 2) < 0.01);
+    assert(s[0].sni_bytes->get_estimate("shared.example") == 120);
+    assert(s[0].sni_bytes->get_num_active_items() == 1);
+    assert(!s[1].sni_bytes && std::abs(fs_hll_count(s[1].tls_domains.get()) - 2) < 0.01);
+    assert(!s[2].tls_domains && s[2].sni_bytes->get_estimate("shared.example") == 120);
+    assert(!s[3].tls_domains && !s[3].sni_bytes);
+
+    // 超出候选表容量时，热门域名的真实字节数仍应落在返回的区间内。
+    fs_stat_t many;
+    fs_record_t r;
+    r.sni = "heavy.example";
+    r.c2s_bytes = 5000;
+    fs_stat_update(&many, &p.specs[0], &r, 12);
+    r.c2s_bytes = 1;
+    for (unsigned i=0; i<2048; ++i)
+    {
+        r.sni = std::to_string(i) + ".example";
+        fs_stat_update(&many, &p.specs[0], &r, 12);
+    }
+    assert(many.sni_bytes->get_maximum_error() > 0);
+    assert(many.sni_bytes->get_lower_bound("heavy.example") <= 5000);
+    assert(many.sni_bytes->get_upper_bound("heavy.example") >= 5000);
+    assert(std::abs(fs_hll_count(many.tls_domains.get()) - 2049) < 0.05 * 2049);
+}
+
 int main()
 {
     test_distributions();
+    test_sni_metrics();
     fs_plan_t p{1,60,4,12,{{0,FS_TOTALS|FS_TOP_SRC|FS_SRC_IPS|FS_DST_PORTS|FS_AVG_LENGTH,1},{1001,FS_TOTALS,0}},{}, {}};
     fs_pane_t panes[3], total;
     std::thread threads[3];
