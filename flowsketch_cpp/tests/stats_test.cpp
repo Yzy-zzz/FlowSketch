@@ -1,4 +1,5 @@
 #include "flowsketch_stats.h"
+#include "flowsketch_l7.h"
 #include <cassert>
 #include <cmath>
 #include <sstream>
@@ -134,6 +135,57 @@ static void test_sni_metrics()
     assert(std::abs(fs_hll_count(many.tls_domains.get()) - 2049) < 0.05 * 2049);
 }
 
+static void test_l7()
+{
+    fs_l7_label_t label = {};
+    assert(!fs_l7_first_id(NULL) && !fs_l7_first_id(&label));
+    label.protocol_id_num = 2;
+    label.protocol_id[0] = 65535;
+    label.protocol_id[1] = 32;
+    const unsigned both = FS_L7_BYTES | FS_L7_PACKETS;
+    fs_plan_t p{5,60,2,12,{{0,both,0},{1,FS_L7_BYTES,0},{2,FS_TOTALS,0},
+                            {3,both,0},{4,FS_L7_PACKETS,0}},{},{}};
+    fs_pane_t a, b, result;
+    fs_slots_t hits = {1,2,1,4,4};
+    fs_record_t r;
+    r.c2s_bytes = 40;
+    r.s2c_bytes = 60;
+    r.c2s_packets = 2;
+    r.s2c_packets = 3;
+    r.l7_id = fs_l7_first_id(&label);
+    label.protocol_id[0] = 0;
+    fs_pane_account(&a,&p,&r,&hits,true);
+    fs_pane_account(&b,&p,&r,&hits,true);
+    hits.clear();
+    r.l7_id = fs_l7_first_id(&label);
+    fs_pane_account(&a,&p,&r,&hits,true);
+    fs_pane_merge(&result,&p,&a);
+    fs_pane_merge(&result,&p,&b);
+    const auto &all = *result.states[0].l7;
+    assert(all.size() == 2 && all.at(0).bytes == 100 && all.at(0).packets == 5);
+    assert(all.at(65535).bytes == 200 && all.at(65535).packets == 10);
+    const auto &bytes = result.states[1].l7->at(65535);
+    const auto &packets = result.states[4].l7->at(65535);
+    assert(bytes.bytes == 200 && !bytes.packets && packets.packets == 10 && !packets.bytes);
+    assert(!result.states[2].l7 && !result.states[3].l7);
+    std::ostringstream out;
+    assert(fs_pane_write(out,&result,&p,0,0,true));
+    assert(out.str().find("\"l7_protocol_bytes\":{\"0\":100,\"65535\":200}") != std::string::npos);
+    assert(out.str().find("\"l7_protocol_bytes\":{}") != std::string::npos);
+    assert(out.str().find("\"l7_protocol_packets\":{\"0\":5,\"65535\":10}") != std::string::npos);
+    assert(out.str().find("\"l7_protocol_packets\":{}") != std::string::npos);
+    r.s2c_bytes = 0;
+    r.c2s_bytes = UINT64_MAX;
+    fs_stat_update(&result.states[0], &p.specs[0], &r, 12);
+    assert(!result.states[0].complete && all.at(0).bytes == 100);
+    r.c2s_bytes = 0;
+    r.l7_id = 65535;
+    r.s2c_packets = 0;
+    r.c2s_packets = UINT64_MAX;
+    fs_stat_update(&result.states[4], &p.specs[4], &r, 12);
+    assert(!result.states[4].complete && packets.packets == 10);
+}
+
 static void test_ip_top()
 {
     // 系统只统计源，目的键在第一条命中策略里才需要。重复命中仍只计一次。
@@ -195,6 +247,7 @@ int main()
 {
     test_distributions();
     test_sni_metrics();
+    test_l7();
     test_ip_top();
     fs_plan_t p{1,60,4,12,{{0,FS_TOTALS|FS_TOP_SRC|FS_SRC_IPS|FS_DST_PORTS|FS_AVG_LENGTH,1},{1001,FS_TOTALS,0}},{}, {}};
     fs_pane_t panes[3], total;

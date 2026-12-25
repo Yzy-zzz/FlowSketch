@@ -6,6 +6,8 @@
 6 1 flow_bytes,flows
 7 1 flow_packets,flows
 10 2 ipver<<8|transport:bytes,packets
+11 2 l7:first-raw-uint16:missing-zero:bytes
+12 2 l7:first-raw-uint16:missing-zero:packets
 20 5 src:fi:lg12:family-colon-hex:bytes
 21 5 dst:fi:lg12:family-colon-hex:bytes
 23 5 tls-quic:first-valid-sni:lower-ascii:no-root-dot:fi:lg10:bytes

@@ -169,6 +169,13 @@ static void fs_stat_update(fs_stat_t *stat, const fs_spec_t *spec, const fs_reco
     fs_add_counter(&packets, record->s2c_packets, &stat->complete);
 
     fs_update_basic(stat, record);
+    // 两个 L7 指标共享一次查表，只更新该统计对象选中的计数。
+    if (((metrics & FS_L7_BYTES) && bytes) || ((metrics & FS_L7_PACKETS) && packets))
+    {
+        auto &group = (*fs_get_or_create(stat->l7))[record->l7_id];
+        if (metrics & FS_L7_BYTES) fs_add_counter(&group.bytes, bytes, &stat->complete);
+        if (metrics & FS_L7_PACKETS) fs_add_counter(&group.packets, packets, &stat->complete);
+    }
     fs_update_duration(stat, metrics, record);
     if (metrics & FS_BYTES_HIST)
         fs_hist_observe(fs_get_or_create(stat->flow_bytes), bytes, &stat->complete);
@@ -268,6 +275,16 @@ static void fs_stat_merge(fs_stat_t *dst, const fs_stat_t *src, unsigned lg_size
         {
             fs_add_counter(&groups->at(i).bytes, src->protocols->at(i).bytes, ok);
             fs_add_counter(&groups->at(i).packets, src->protocols->at(i).packets, ok);
+        }
+    }
+    if (src->l7)
+    {
+        auto &groups = *fs_get_or_create(dst->l7);
+        for (const auto &entry : *src->l7)
+        {
+            auto &group = groups[entry.first];
+            fs_add_counter(&group.bytes, entry.second.bytes, ok);
+            fs_add_counter(&group.packets, entry.second.packets, ok);
         }
     }
     fs_hist_merge(dst->durations, src->durations.get(), ok);

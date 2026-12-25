@@ -108,6 +108,26 @@ struct Parts {
             }
             if (!groups.empty()) append(id,10,groups);
         }
+        // 状态 11 保持旧版单值载荷，12 独立发送包数，支持策略只打开其中一项。
+        for (unsigned flag : {FS_L7_BYTES, FS_L7_PACKETS}) {
+            if (!(m & flag)) continue;
+            const unsigned state = flag == FS_L7_BYTES ? 11 : 12;
+            // 同一策略可能有 65536 个协议码。按完整 Group 生成若干 Entry，避免单条超帧。
+            string groups;
+            if (s.l7) {
+                for (const auto &item : *s.l7) {
+                    const uint64_t count = flag == FS_L7_BYTES ? item.second.bytes : item.second.packets;
+                    if (!count) continue;
+                    string group = bytes(1, num(1,item.first) + bytes(2,packed({count})));
+                    if (groups.size() + group.size() > limit - 512) {
+                        append(id,state,groups);
+                        groups.clear();
+                    }
+                    groups += group;
+                }
+            }
+            append(id,state,groups); // 已启用但零命中时发送空 Groups
+        }
         // 只在编码时补空状态，不为每个未命中的策略常驻分配草图和位图。
         // 合计 IP 数需要两个地址族，即使这一分钟只出现了 IPv4。
         if (m & FS_TOP_SRC) append(id,20,top_bytes<12>(s.sources.get()));

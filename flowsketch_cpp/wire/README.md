@@ -9,6 +9,15 @@ On an image without the historical captures, `bash scripts/replay.sh --smoke`
 checks the build and synthetic TLS/QUIC/DNS replay. It does not generate the
 long-capture fixtures required by the full wire suite below.
 
+Revision 5 adds state 12 (`l7_protocol_packets`) alongside revision 4 state 11
+(`l7_protocol_bytes`). Both use `GROUP_SUM` with the first raw uint16 protocol ID
+at CLOSE and one uint64 count per group. State 11 sums bytes and state 12 sums
+packets, each across both directions. Code 0 includes flows without a label.
+An explicit empty Groups payload means the enabled metric has no counts.
+A disabled metric is omitted. Large tables use
+multiple entries with disjoint sets of IDs, each within the V1 frame limit.
+Keep the upstream ID dictionary consistent across nodes for each revision.
+
 Revision 3 adds SNI state 35 (HLL_4, lgK 12) and state 23 (FI_UTF8, lg 10).
 TLS and QUIC share a normalized key and each closed flow contributes its
 bidirectional byte count once. State 23 carries domain strings. The smoke

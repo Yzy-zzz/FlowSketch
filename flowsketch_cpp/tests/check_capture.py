@@ -42,7 +42,7 @@ def coverage(path):
             assert seal["kind"] in ("data", "empty") and seal["flags"] in (0, 64)
             start = seal["start_ms"]
             count = seal["count"]
-            assert count > 0 and seal["window_s"] == 60 and seal["revision"] == 3
+            assert count > 0 and seal["window_s"] == 60 and seal["revision"] == 5
             assert not spans or spans[-1][1] == start
             if seal["kind"] == "data":
                 assert count == 1
@@ -64,6 +64,8 @@ if sys.argv[2] == "mixed-single":
 for r in system:
     assert sum(r["network_protocol_packets"].values()) == r["packets"]
     assert sum(r["network_protocol_bytes"].values()) == r["bytes"]
+    assert sum(r["l7_protocol_bytes"].values()) == r["bytes"]
+    assert sum(r["l7_protocol_packets"].values()) == r["packets"]
     if r["window_flags"]:
         assert all(v is None for k,v in r.items() if k.startswith("avg_"))
     else:

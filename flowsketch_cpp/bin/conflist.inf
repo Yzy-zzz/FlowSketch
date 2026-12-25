@@ -1,4 +1,5 @@
 [platform]
+./plug/platform/app_proto_identify/app_proto_identify.inf
 
 [protocol]
 ./plug/protocol/ssl/ssl.inf

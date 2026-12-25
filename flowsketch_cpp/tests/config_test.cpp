@@ -34,11 +34,13 @@ int main(int argc, char **argv)
     fs_plan_t plan = {};
     bool live = true;
     fs_config_read(argv[1], argv[2], &plan, &live);
-    assert(!live && plan.revision == 3 && plan.seconds == 60 && plan.max_windows == 120);
+    assert(!live && plan.revision == 5 && plan.seconds == 60 && plan.max_windows == 120);
     assert(plan.lg_size == 12 && plan.specs.size() == 4 && plan.slots.size() == 4);
     assert(plan.outputs.output_to_log && !plan.outputs.send_kafka_flag && !plan.outputs.wal_enabled);
     assert(!plan.outputs.enable_accuracy);
-    assert(plan.specs[0].id == 0 && plan.specs[0].metrics == (1u << 25) - 1 && plan.specs[0].top == 10);
+    assert(plan.specs[0].id == 0 && plan.specs[0].metrics == (1u << 27) - 1 && plan.specs[0].top == 10);
+    const unsigned l7 = FS_L7_BYTES | FS_L7_PACKETS;
+    assert((plan.specs[1].metrics & l7) == l7 && !(plan.specs[2].metrics & l7));
     const unsigned sni = FS_TLS_DOMAINS | FS_TOP_SNI;
     assert((plan.specs[1].metrics & sni) == sni && !(plan.specs[2].metrics & sni));
     assert(plan.slots.at(101) == plan.slots.at(102) && plan.specs[1].id == 1001);
@@ -91,9 +93,18 @@ int main(int argc, char **argv)
     reject(replace_value(experiment, "send_kafka_flag", "1"), "enable_accuracy");
     reject(replace_value(experiment, "wal_enabled", "1"), "enable_accuracy");
     assert(live && plan.outputs.enable_accuracy);
+    write_profile(replace_value(profile, "enable_l7_protocol_bytes", "0"));
+    fs_config_read("config-test.conf", argv[2], &plan, &live);
+    assert((plan.specs[0].metrics & l7) == FS_L7_PACKETS);
+    auto rev4 = replace_value(profile, "revision", "4");
+    rev4.insert(rev4.find("enable_l7_protocol_packets = "), "#");
+    write_profile(rev4);
+    fs_config_read("config-test.conf", argv[2], &plan, &live);
+    assert((plan.specs[0].metrics & l7) == FS_L7_BYTES);
     auto legacy = replace_value(profile, "revision", "2");
     legacy.insert(legacy.find("enable_accuracy = "), "#");
-    for (const char *key : {"enable_distinct_domain_tls", "enable_top_sni_bytes"})
+    for (const char *key : {"enable_distinct_domain_tls", "enable_top_sni_bytes",
+                            "enable_l7_protocol_bytes", "enable_l7_protocol_packets"})
     {
         legacy.insert(legacy.find(std::string(key) + " = "), "#");
         reject(replace_value(profile, key, "2"), key);

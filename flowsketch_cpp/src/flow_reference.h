@@ -15,6 +15,7 @@ struct fs_flow_reference_t
     Weights src, dst;
     std::set<uint16_t> sports, dports;
     std::map<unsigned, std::pair<uint64_t, uint64_t>> protocols;
+    std::map<unsigned, uint64_t> l7_bytes, l7_packets;
     Samples ms, lengths, packets;
 
     static std::string address(const fs_address_t &ip)
@@ -40,6 +41,8 @@ struct fs_flow_reference_t
         }
         if (metrics & FS_BYTES_HIST) lengths.push_back(bytes);
         if (metrics & FS_PACKETS_HIST) packets.push_back(count);
+        if ((metrics & FS_L7_BYTES) && bytes) l7_bytes[r.l7_id] += bytes;
+        if ((metrics & FS_L7_PACKETS) && count) l7_packets[r.l7_id] += count;
         if (metrics & FS_SRC_PORTS) sports.insert(r.sport);
         if (metrics & FS_DST_PORTS) dports.insert(r.dport);
         if (metrics & (FS_SRC_IPS|FS_SRC_V4|FS_SRC_V6|FS_TOP_SRC)) src[address(r.src)] += bytes;
@@ -60,6 +63,8 @@ struct fs_flow_reference_t
         duration += other.duration;
         for (const auto &x : other.src) src[x.first] += x.second;
         for (const auto &x : other.dst) dst[x.first] += x.second;
+        for (const auto &x : other.l7_bytes) l7_bytes[x.first] += x.second;
+        for (const auto &x : other.l7_packets) l7_packets[x.first] += x.second;
         sports.insert(other.sports.begin(), other.sports.end());
         dports.insert(other.dports.begin(), other.dports.end());
         for (const auto &x : other.protocols) {
@@ -110,6 +115,16 @@ struct fs_flow_reference_t
             << ",\"distinct_src_port\":" << sports.size() << ",\"distinct_dst_port\":" << dports.size();
         cardinality(out, "src", src);
         cardinality(out, "dst", dst);
+        for (unsigned flag : {FS_L7_BYTES, FS_L7_PACKETS}) {
+            if (!(metrics & flag)) continue;
+            const auto &l7 = flag == FS_L7_BYTES ? l7_bytes : l7_packets;
+            out << (flag == FS_L7_BYTES ? ",\"l7_protocol_bytes\":{" : ",\"l7_protocol_packets\":{");
+            for (auto it = l7.begin(); it != l7.end(); ++it) {
+                if (it != l7.begin()) out << ',';
+                out << '"' << it->first << "\":" << it->second;
+            }
+            out << '}';
+        }
         for (bool bytes : {true,false}) {
             out << (bytes ? ",\"network_protocol_bytes\":{" : ",\"network_protocol_packets\":{");
             bool comma = false;

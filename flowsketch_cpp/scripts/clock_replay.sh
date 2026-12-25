@@ -3,12 +3,13 @@
 source scripts/workspace.sh
 root=$(mktemp -d "$SRC/tmp/platform.XXXXXXXX")
 echo "Platform test $root"
-cp -a sapp_run/{sapp,conf,lib,etc,plug,flowsketch_conf,long-mixed.pcap} "$root/"
+cp -a sapp_run/{sapp,conf,tsgconf,lib,etc,plug,flowsketch_conf,long-mixed.pcap} "$root/"
 cp sapp_run/log/long-mixed-2/conflist.inf "$root/plug/"
 cp sapp_run/log/long-mixed-2/sapp.toml "$root/etc/"
 cp build/src/flowsketch.so "$root/plug/business/flowsketch/"
 cd "$root"
 mkdir log dump crash
+mkdir -p tsglog/app_proto_identify
 conf=flowsketch_conf/flowsketch.conf
 case "${1:-1}" in
     1) export PAUSE=5

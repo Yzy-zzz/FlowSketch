@@ -1,4 +1,4 @@
-"""Check revision 3 reports against enable_accuracy output. No address or name output."""
+"""Check full revision 3/4/5 reports against enable_accuracy output. No address or name output."""
 from __future__ import division, print_function
 import collections
 import json
@@ -9,7 +9,7 @@ from check_sni_accuracy import read
 
 EXACT = ("flows", "packets", "bytes", "c2s_packets", "s2c_packets", "c2s_bytes", "s2c_bytes",
          "duration_us", "distinct_src_port", "distinct_dst_port",
-         "network_protocol_bytes", "network_protocol_packets")
+         "network_protocol_bytes", "network_protocol_packets", "l7_protocol_bytes", "l7_protocol_packets")
 RATIOS = ("avg_packet_length", "avg_bytes_per_flow", "avg_packets_per_flow", "avg_bps", "avg_pps")
 HLL = ("distinct_src_ip", "distinct_dst_ip", "distinct_src_ip_v4", "distinct_src_ip_v6",
        "distinct_dst_ip_v4", "distinct_dst_ip_v6", "distinct_domain_tls")
@@ -81,7 +81,16 @@ def compare(path):
         r, ref = rows[key], refs[key]
         require(r["complete"] and r["window_flags"] in (0,64), "invalid data %r" % (key,))
         if not plan:
-            require(set(METRICS) <= set(r), "system requires all 30 metrics")
+            required = set(METRICS)
+            if r["revision"] < 4:
+                required.remove("l7_protocol_bytes")
+            if r["revision"] < 5:
+                required.remove("l7_protocol_packets")
+            require(required <= set(r), "system requires all metrics")
+        if "l7_protocol_bytes" in r:
+            require(sum(r["l7_protocol_bytes"].values()) == ref["bytes"], "L7 byte coverage")
+        if "l7_protocol_packets" in r:
+            require(sum(r["l7_protocol_packets"].values()) == ref["packets"], "L7 packet coverage")
         fields = set(r).intersection(METRICS)
         for name in fields.intersection(EXACT):
             require(r[name] == ref[name], "%s mismatch %r" % (name, key))

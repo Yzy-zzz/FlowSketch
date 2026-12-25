@@ -19,7 +19,11 @@
 ```
 
 - `target/flowsketch-flink-0.1.0.jar` 的入口为 [flowsketch.metrics.MetricsJob](src/main/java/flowsketch/metrics/MetricsJob.java)。
-- `target/flowsketch-test.jar` 包含 14 份合成 WAL 和测试工具。[fixture.cpp](../flowsketch_cpp/wire/fixture.cpp) 生成原有 9 份三节点样本、1 份质量标志样本和 3 份 SNI 样本。另 1 份来自 [Sapp 双线程同域名回放](../flowsketch_cpp/tests/smoke.py)。单测使用本地资源，无需连接 Kafka。
+- `target/flowsketch-test.jar` 包含 18 份合成 WAL 和测试工具。[fixture.cpp](../flowsketch_cpp/wire/fixture.cpp) 生成 9 份三节点样本、1 份质量标志样本、3 份 SNI 样本和 2 份 L7 样本。另 3 份来自 [Sapp 双线程同域名回放](../flowsketch_cpp/tests/smoke.py)的 revision 3、4 和 5。单测使用本地资源，无需连接 Kafka。
+
+配置 revision 5 新增 `l7_protocol_packets`（状态 12），沿用 revision 4 的 `l7_protocol_bytes`（状态 11）。先升级消费端，再开启采集。两个状态分别按 0 至 65535 的原始协议 ID 求和，各自只传一个双向计数。Flink 合并 1 分钟和 5 分钟窗口时保留两个字段，独立于网络协议分组（状态 10）。0 组包含未取得标签的流。启用但无匹配计数时输出 `{}`，未启用则省略字段。旧版只有字节数的样本不会产生包数分组。
+
+计数超出 Java 非负 long 范围或求和溢出时会报错。跨节点、跨分钟合并要求同一 revision 下协议 ID 含义一致，当前消息不传字典内容。
 
 配置 revision 3 新增 `distinct_domain_tls`（状态 35）和 `top_sni_bytes`（状态 23）。先更新消费端，再让采集端发送这两个状态。HLL 先求并集，排名先合并所有候选，最后按作业的 `--top` 取前 N 项。SNI 候选表使用 1,024 个槽位，IP 使用 4,096 个，规格不匹配时作业会拒绝该状态。三节点测试中 `shared.example` 在各节点均为第二，汇总后以 180 B 排第一，五分钟重复样本合计 900 B。
 

@@ -69,15 +69,27 @@ elif sys.argv[1] == "check":
     row = rows[0]
     totals = row["flows"], row["packets"], row["bytes"]
     assert row["complete"] and totals == (3, len(packets), sum(map(len, packets))), totals
+    # Raw IDs for the replay image. The collector never maps them to names.
+    l7 = {"68": sum(map(len, packets[:4])), "2521": len(packets[4])}
+    assert rows[1001]["l7_protocol_bytes"] == l7, rows[1001]["l7_protocol_bytes"]
+    l7["32"] = len(packets[5])
+    assert row["l7_protocol_bytes"] == l7, row["l7_protocol_bytes"]
+    assert rows[1001]["l7_protocol_packets"] == {"68":4, "2521":1}
+    assert row["l7_protocol_packets"] == {"68":4, "2521":1, "32":1}
     sizes = ([("example.com", sum(map(len, packets[:5])))] if shared else
              [("example.com", len(packets[4])), ("flowsketch.example", sum(map(len, packets[:4])))])
     expected = [dict(key=key, estimate=size, lower=size, upper=size) for key, size in sizes]
     for plan, limit in [(0, 10), (1001, 1)]:
-        assert rows[plan]["revision"] == 3 and abs(rows[plan]["distinct_domain_tls"] - len(sizes)) < 0.01
+        assert rows[plan]["revision"] == 5 and abs(rows[plan]["distinct_domain_tls"] - len(sizes)) < 0.01
+        assert sum(rows[plan]["l7_protocol_bytes"].values()) == rows[plan]["bytes"]
+        assert sum(rows[plan]["l7_protocol_packets"].values()) == rows[plan]["packets"]
         assert rows[plan]["top_sni_bytes"] == dict(items=expected[:limit], max_error=0,
                                                   boundary_certain=True), rows[plan]["top_sni_bytes"]
     for plan in (1002, 1003):
+        assert "l7_protocol_bytes" not in rows[plan] and "l7_protocol_packets" not in rows[plan]
         assert "distinct_domain_tls" not in rows[plan] and "top_sni_bytes" not in rows[plan]
+    for metric in ("l7_protocol_bytes", "l7_protocol_packets"):
+        print(metric, "system and policy 1001", row[metric], rows[1001][metric])
     print("PASS: TLS and QUIC SNI, DNS control, flows/packets/bytes", totals, expected)
 else:
     raise ValueError("expected generate or check")

@@ -7,11 +7,12 @@
 //        - PENDING (首包) : 分配 16 字节 *pme 记录首/末包时间，返回 GIVEME
 //        - DATA    (后续包): 更新末包时间，返回 GIVEME
 //        - SSL / QUIC 协议回调独立于上述状态，在 ClientHello 时将首个有效 SNI 写入 bridge
-//        - CLOSE   (流结束): fs_on_close  读累计字节/包数和 SNI、算时长、MAAT 匹配、写入本线程窗口
+//        - CLOSE   (流结束): fs_on_close  读累计字节/包数、L7 ID 和 SNI、算时长、MAAT 匹配、写入本线程窗口
 //   3. FLOWSKETCH_DESTROY 收拢各线程 EOF 统计，等后台线程合并尾窗，再检查 Kafka 是否还有未确认的批次。
 // ============================================================================
 
 #include "flowsketch_internal.h"
+#include "flowsketch_l7.h"
 #include "flowsketch_window.h"
 #include <arpa/inet.h>
 #include <inttypes.h>
@@ -47,6 +48,7 @@ struct fs_thread_t
     uint64_t reason_missing = 0, time_estimated = 0, time_missing = 0, dumpfile = 0;
     uint64_t tcp = 0, udp = 0, no_project = 0, scan_errors = 0;
     uint64_t tls_sni = 0, quic_sni = 0, sni_errors = 0;
+    uint64_t l7_zero = 0, l7_nonzero = 0;
     uint64_t tcp_callbacks = 0, retrans = 0, unordered = 0, reordered = 0;
 };
 
@@ -59,6 +61,7 @@ struct fs_runtime_t
     std::vector<fs_thread_t> threads;
     int tcp_id = -1;
     int udp_id = -1;
+    int l7_label_id = -1;
     int sni_bridge_id = -1;
     bool probe_tcp = false;
     bool live = false;
@@ -300,6 +303,13 @@ static void fs_on_close(streaminfo *stream, void **pme, int thread, void *packet
 
     // 三种归窗路径共用同一份流记录。MAAT 仍使用当前回调的 stream 匹配规则。
     fs_read_address(stream, &record);
+    if (g_fs->l7_label_id >= 0)
+    {
+        // 只复制首个 ID，不保留生产插件的指针，避免按多标签重复计数。
+        record.l7_id = fs_l7_first_id(project_req_get_struct(stream, g_fs->l7_label_id));
+        if (record.l7_id) ++ctx->l7_nonzero;
+        else ++ctx->l7_zero;
+    }
     if (!fs_sni_read(g_fs->sni_bridge_id, stream, &record))
         ++ctx->sni_errors;
     else if (!record.sni.empty())
@@ -487,6 +497,16 @@ extern "C" int FLOWSKETCH_INIT(void)
             !fs_maat_init(&runtime->maat, threads, runtime->log_handle))
             throw std::runtime_error("Sapp project or MAAT initialization failed");
 
+        for (const auto &spec : runtime->plan.specs)
+        {
+            if (!(spec.metrics & (FS_L7_BYTES | FS_L7_PACKETS))) continue;
+            runtime->l7_label_id = project_customer_register("L7_PROTOCOL_LABEL", PROJECT_VAL_TYPE_STRUCT);
+            if (runtime->l7_label_id < 0)
+                throw std::runtime_error("L7 metrics require L7_PROTOCOL_LABEL before FlowSketch init");
+            MESA_handle_runtime_log(runtime->log_handle, RLOG_LV_INFO, FLOWSKETCH,
+                                    "FS L7 project=L7_PROTOCOL_LABEL id=%d", runtime->l7_label_id);
+            break;
+        }
         runtime->sni_bridge_id = fs_sni_init();
         if (runtime->sni_bridge_id < 0)
             throw std::runtime_error("FLOWSKETCH_SNI bridge creation or free callback registration failed");
@@ -532,6 +552,10 @@ static void fs_finish_thread(fs_thread_t *ctx, unsigned thread)
     MESA_handle_runtime_log(g_fs->log_handle, RLOG_LV_INFO, FLOWSKETCH,
                             "FS sni worker=%u tls_close=%" PRIu64 " quic_close=%" PRIu64
                             " store_errors=%" PRIu64, thread, ctx->tls_sni, ctx->quic_sni, ctx->sni_errors);
+    if (g_fs->l7_label_id >= 0)
+        MESA_handle_runtime_log(g_fs->log_handle, RLOG_LV_INFO, FLOWSKETCH,
+                                "FS l7 worker=%u nonzero=%" PRIu64 " zero=%" PRIu64,
+                                thread, ctx->l7_nonzero, ctx->l7_zero);
     int level = worker->errors || ctx->scan_errors ? RLOG_LV_FATAL : RLOG_LV_INFO;
     MESA_handle_runtime_log(g_fs->log_handle, level, FLOWSKETCH,
                             "FS worker=%u tcp_close=%" PRIu64 " udp_close=%" PRIu64

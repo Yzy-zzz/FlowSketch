@@ -10,7 +10,7 @@
 #include <vector>
 #include "flowsketch_sketch.h"
 
-// 每个配置开关占一位。totals 输出三项，directions 输出四项，共 30 项。
+// 每个配置开关占一位。totals 输出三项，directions 输出四项，共 32 项。
 enum fs_metric_t
 {
     FS_TOTALS          = 1u << 0,
@@ -37,7 +37,9 @@ enum fs_metric_t
     FS_BYTES_HIST      = 1u << 21,
     FS_PACKETS_HIST    = 1u << 22,
     FS_TLS_DOMAINS     = 1u << 23,
-    FS_TOP_SNI         = 1u << 24
+    FS_TOP_SNI         = 1u << 24,
+    FS_L7_BYTES        = 1u << 25,
+    FS_L7_PACKETS      = 1u << 26
 };
 
 // 与 flowsketch.seals.jsonl 的 flags 对应。一个窗口可以同时有多种状态。
@@ -102,6 +104,7 @@ struct fs_record_t
     bool estimated_close = false;
     fs_address_t src, dst;
     uint8_t transport = 0;      // TCP 为 6，UDP 为 17
+    uint16_t l7_id = 0;         // CLOSE 时的首个协议 ID，缺失也归入 0
     uint16_t sport = 0;
     uint16_t dport = 0;
     std::string sni;           // 首个有效 TLS / QUIC SNI，空串表示未取得
@@ -120,6 +123,7 @@ struct fs_protocol_t
 };
 
 typedef std::array<fs_protocol_t, 4> fs_protocols_t;  // v4 TCP/UDP，v6 TCP/UDP
+typedef std::map<uint16_t, fs_protocol_t> fs_l7_groups_t;
 typedef std::bitset<65536> fs_ports_t;
 
 // 一个线程、一个窗口、一个统计对象。基础量常驻，大对象首次使用时分配。
@@ -135,6 +139,7 @@ struct fs_stat_t
     bool complete = true;
 
     std::unique_ptr<fs_protocols_t> protocols;
+    std::unique_ptr<fs_l7_groups_t> l7;
     std::unique_ptr<fs_ip_top_t> sources, destinations;
     std::unique_ptr<fs_top_t> sni_bytes;
     std::unique_ptr<fs_hll_t> src4, src6, dst4, dst6, tls_domains;

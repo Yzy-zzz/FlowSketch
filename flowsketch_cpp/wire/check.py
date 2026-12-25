@@ -72,11 +72,11 @@ for line in open('wire/states.tsv','rb'):
     spec = b'v1:tcp-udp-close:raw:ds5.3.1:' + line.strip()
     registry[int(sid)] = int(codec),hashlib.sha256(spec).digest()[:16]
 
-def entry(buf, rows, seen):
+def entry(buf, rows, seen, l7):
     e = fields(buf)
     p,k = one(e,2),one(e,4)
     assert one(e,1)==(2 if p else 1) and one(e,3)==rows[p]['revision'] and one(e,8)==1
-    assert (p,k) not in seen
+    assert k in (11,12) or (p,k) not in seen
     seen.add((p,k))
     codec = one(e,7)
     assert registry[k] == (codec,one(e,5))
@@ -97,6 +97,13 @@ def entry(buf, rows, seen):
             for i,s in enumerate(['bytes','packets']):
                 name = 'network_protocol_'+s
                 if name in row: assert unpack_values(one(g,2))[i] == row[name][code]
+    elif k in (11,12):
+        groups = l7.setdefault((p,k), {})
+        for raw in fields(one(e,11))[1]:
+            group = fields(raw)
+            code = one(group,1)
+            assert 0 <= code <= 65535 and str(code) not in groups
+            groups[str(code)], = unpack_values(one(group,2))
     elif k in (40,41):
         b = one(e,12)
         name = 'distinct_src_port' if k==40 else 'distinct_dst_port'
@@ -124,6 +131,7 @@ def check(path, workers=None):
         ts = int(os.path.basename(file).split('.')[0])
         seal = seals.pop(ts)
         seen = set()
+        l7 = {}
         for index,(raw,f) in enumerate(frames(data,seal['revision'])):
             seq += 1
             assert one(f,2)==b'lab-1' and one(f,3)==('sapp-'+workers).encode()
@@ -132,13 +140,16 @@ def check(path, workers=None):
             if 10 in f:
                 part = fields(one(f,10))
                 assert one(part,1)==index
-                for e in part[2]: entry(e,rows[ts],seen)
+                for e in part[2]: entry(e,rows[ts],seen,l7)
             else:
                 end = fields(one(f,11))
                 assert one(end,1)==index and one(end,2)==seal['flags']
                 assert (index>0)==(seal['kind']=='data') and 3 not in end
         assert 11 in f
         if ts in rows:
+            l7_names = {11:'l7_protocol_bytes', 12:'l7_protocol_packets'}
+            assert l7 == {(p,k):r[name] for p,r in rows[ts].items()
+                          for k,name in l7_names.items() if name in r}
             for p in rows[ts]:
                 assert all((p,k) in seen for k in [1,2,3])
                 assert rows[ts][p]['window_flags']==seal['flags']
@@ -148,6 +159,8 @@ def check(path, workers=None):
                     assert ((p,k) in seen)==(name in rows[ts][p])
             if 'pair-' in path or path.endswith('/shared-sni'):
                 expected = set(registry)
+                for k,name in l7_names.items():
+                    if name not in rows[ts][0]: expected.remove(k)
                 if 'top_sni_bytes' not in rows[ts][0]: expected.remove(23)
                 if 'distinct_domain_tls' not in rows[ts][0]: expected.remove(35)
                 assert set(k for p,k in seen if p==0)==expected

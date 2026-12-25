@@ -68,6 +68,9 @@ function replay_capture() {
     # Keep Sapp's original log, strip ANSI colours only in the verification copy.
     sed -E 's/\x1B\[[0-9;]*m//g' log/plugin.log >log/plugin.plain.log
     grep -Fq 'plug/business/flowsketch/flowsketch.so init succ' log/plugin.plain.log
+    test "$(grep -Fxc './plug/platform/app_proto_identify/app_proto_identify.inf' plug/conflist.inf)" = 1
+    test "$(grep -Fc 'plug/platform/app_proto_identify/app_proto_identify.so init succ' log/plugin.plain.log)" = 1
+    grep -Fq 'FS L7 project=L7_PROTOCOL_LABEL id=' log/flowsketch.log
     grep -Fq 'plug/protocol/ssl/ssl.so init succ' log/plugin.plain.log
     grep -Fq 'plug/protocol/quic/quic.so init succ' log/plugin.plain.log
     grep -Fq 'FS SNI bridge=FLOWSKETCH_SNI id=' log/flowsketch.log
@@ -164,21 +167,16 @@ for tag in wiki-zh tcp-repeat tcp-swap; do
 done
 unset FLOWSKETCH_PROBE_TCP
 
-# Add the existing Sapp platform and HTTP parsers only in this run's private copy.
-mkdir -p plug/platform plug/protocol tsgconf tsglog
-cp "$R/tsgconf/tsg_l7_protocol.conf" tsgconf/
-cp -R "$R/plug/platform/app_proto_identify" plug/platform/
+# The L7 producer is already present. Add only HTTP for the historical mixed captures.
 cp -R "$R/plug/protocol/http" plug/protocol/
 test -z "$(find plug -type l -print -quit)"
-sed -i '/^\[platform\]$/a ./plug/platform/app_proto_identify/app_proto_identify.inf
-/^\[protocol\]$/a ./plug/protocol/http/http.inf' plug/conflist.inf
+sed -i '/^\[protocol\]$/a ./plug/protocol/http/http.inf' plug/conflist.inf
 cp "$R/http.pcap" "$R/pcap/http_base_ipv6.pcap" "$R/merged_all.pcap" .
 python -B "$SRC/tests/mixed.py"
 status=0
 function check_chain() {
     local name="$1" tag="$2"
     replay_capture 2 "$name.pcap" "$tag"
-    grep -Fq 'app_proto_identify.so init succ' log/plugin.plain.log
     grep -Fq 'http.so init succ' log/plugin.plain.log
     python -B "$SRC/tests/check_capture.py" "$name.pcap" "$tag" || status=1
 }

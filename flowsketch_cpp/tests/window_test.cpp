@@ -87,7 +87,8 @@ int main()
 
     // 线程 1 一直没有报文，线程 0 的旧窗必须写临时文件并完整读回。
     plan.specs[0].metrics |= FS_TOP_SRC | FS_SRC_IPS | FS_DST_PORTS | FS_PACKETS_HIST;
-    plan.specs[0].metrics |= FS_TLS_DOMAINS | FS_TOP_SNI;
+    plan.specs[0].metrics |= FS_TLS_DOMAINS | FS_TOP_SNI | FS_L7_BYTES | FS_L7_PACKETS;
+    row.l7_id = 65535;
     row.sni = "spill.example";
     plan.specs[0].top = 1;
     row.src.family = row.dst.family = 4;
@@ -118,6 +119,10 @@ int main()
         if (line.find("\"id\":0,") == std::string::npos) continue;
         const std::string prefix = "{\"start_ms\":" + std::to_string(60000ULL * systems);
         assert(exact.find(prefix + ",\"id\":0,\"flows\":1,\"bytes\":99,") == 0);
+        assert(line.find("\"l7_protocol_bytes\":{\"65535\":99}") != std::string::npos);
+        assert(exact.find("\"l7_protocol_bytes\":{\"65535\":99}") != std::string::npos);
+        assert(line.find("\"l7_protocol_packets\":{\"65535\":2}") != std::string::npos);
+        assert(exact.find("\"l7_protocol_packets\":{\"65535\":2}") != std::string::npos);
         assert(exact.find("\"distinct\":1,\"top_count\":1,\"reported\":[{\"exact_bytes\":99,") != std::string::npos);
         ++systems;
         assert(line.find("\"distinct_src_port\"") == std::string::npos);

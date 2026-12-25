@@ -46,11 +46,40 @@ static void sni_samples(const std::string &root) {
     large.emit(0,&full,0);
 }
 
+static void l7_samples(const std::string &root) {
+    const unsigned both = FS_L7_BYTES | FS_L7_PACKETS;
+    fs_plan_t plan{5,60,2,12,{{0,FS_TOTALS|both,0},{1001,FS_L7_BYTES,0},
+                              {1002,FS_TOTALS,0},{1003,both,0},{1004,FS_L7_PACKETS,0}}, {}, {}};
+    fs_wire_t wire(plan,root+"/l7-v5","lab-1","l7-v5");
+    fs_pane_t pane;
+    fs_slots_t hits = {1,1,2,4,4};
+    fs_record_t r;
+    r.c2s_bytes = 20;
+    r.s2c_bytes = 40;
+    r.c2s_packets = 2;
+    r.s2c_packets = 3;
+    r.l7_id = 65535;
+    fs_pane_account(&pane,&plan,&r,&hits,true);
+    hits.clear();
+    r.l7_id = 0;
+    r.c2s_bytes = 10;
+    r.c2s_packets = 1;
+    fs_pane_account(&pane,&plan,&r,&hits,true);
+    wire.emit(0,&pane,0);
+    fs_pane_t full;
+    for (unsigned id=0; id<=65535; ++id) {
+        r.l7_id = id;
+        fs_pane_account(&full,&plan,&r,&hits,true);
+    }
+    wire.emit(60000,&full,0);
+}
+
 // Each node has the same second-ranked IP (60 B) and a unique winner (100 B).
 // Ports include 0 and 65535. All three nodes observe the same destination.
 int main(int argc, char **argv) {
     assert(argc==2);
     sni_samples(argv[1]);
+    l7_samples(argv[1]);
     unsigned flags = FS_TOTALS|FS_SRC_IPS|FS_TOP_SRC|FS_DST_PORTS|FS_BYTES_HIST;
     fs_plan_t plan{2,60,2,12,{{0,flags,1}},{}, {}};
     for (unsigned i=0;i<3;++i) {

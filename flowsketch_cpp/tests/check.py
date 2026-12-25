@@ -4,7 +4,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'scripts'))
 from flowsketch_config import read_profile, read_policies, system_metrics
 with open("log/flowsketch.log") as f:
     log = f.read()
-assert "FS ready workers=%s revision=3" % sys.argv[1] in log
+assert "FS ready workers=%s revision=5" % sys.argv[1] in log
 assert "FS windows=1 hits=4 errors=0 valid=1" in log
 reports = [json.loads(line) for line in open("log/flowsketch.jsonl")]
 assert len(reports) == 4
@@ -20,13 +20,13 @@ for spec in [system_metrics(profile)] + plan["policies"]:
     for name in spec["metrics"]:
         fields.update(groups.get(name, [name]))
     if spec["id"] == 0:
-        assert len(spec["metrics"]) == 25 and len(fields) == 30
+        assert len(spec["metrics"]) == 27 and len(fields) == 32
     metadata = set(["revision", "start_ms", "window_s", "offline", "id", "complete", "window_flags"])
     if fields.intersection(["avg_bps", "avg_pps"]):
         metadata.add("rate_status")
     actual = set(rows[spec["id"]])
     assert actual == fields | metadata, (spec["id"], actual ^ (fields | metadata))
-print("PASS 25 switches, 30 system metrics and exact per-policy field sets")
+print("PASS 27 switches, 32 system metrics and exact per-policy field sets")
 for key, flows, packets, size in [(0,2,686,613855),(1001,1,684,613578),(1002,2,686,613855),(1003,0,0,0)]:
     r = rows[key]
     assert (r["flows"],r["packets"],r["bytes"]) == (flows,packets,size), r
@@ -72,7 +72,9 @@ def duration_ms(name):
             f.read(cap)
     return (stamps[-1]-stamps[0])//1000
 
-assert all(r["revision"]==3 for r in reports)
+assert all(r["revision"]==5 for r in reports)
+assert all(sum(r["l7_protocol_bytes"].values()) == r["bytes"] for r in reports if "l7_protocol_bytes" in r)
+assert all(sum(r["l7_protocol_packets"].values()) == r["packets"] for r in reports if "l7_protocol_packets" in r)
 assert s["rate_status"]=="partial_window"
 assert s["avg_bps"] is None and s["avg_pps"] is None
 assert s["network_protocol_bytes"]=={"1030":613578,"1041":277}

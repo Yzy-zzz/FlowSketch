@@ -1,6 +1,6 @@
 from __future__ import print_function
 import glob, os, subprocess, tempfile, sys
-from check import frames, one, fields, counters, registry
+from check import frames, one, fields, counters, registry, unpack_values
 
 build = sys.argv[1] if len(sys.argv)>1 else 'wire/build'
 root = tempfile.mkdtemp(dir=build,prefix='three.')
@@ -32,6 +32,32 @@ for name in ('sni-0','sni-1','sni-2','long-sni'):
         assert counters(one(states[0,1],10))==[960]
         assert b'shared.example' in one(states[1001,23],12)
 print('PASS SNI rev3, 3 nodes, empty and disabled policies, 768 max-length keys per FI')
+
+l7, = glob.glob(root+'/l7-v5.wire.*')
+for minute in (0,1):
+    parts = list(frames(open(l7+'/%d.wal' % (minute*60000),'rb').read(),5))
+    assert one(fields(one(parts[-1][1],11)),1) == len(parts)-1
+    assert len(parts) > 2 if minute else len(parts) == 2
+    groups = {}
+    for i,(raw,part) in enumerate(parts[:-1]):
+        assert len(raw)<=256*1024 and one(fields(one(part,10)),1)==i
+        for e in entries(part):
+            k = one(e,4)
+            if k not in (11,12): continue
+            assert registry[k] == (one(e,7),one(e,5))
+            by_id = groups.setdefault((one(e,2),k),{})
+            for value in fields(one(e,11))[1]:
+                g = fields(value)
+                code = one(g,1)
+                assert code not in by_id
+                by_id[code], = unpack_values(one(g,2))
+    if minute:
+        assert groups == {(0,11):dict.fromkeys(range(65536),50),(0,12):dict.fromkeys(range(65536),4),
+                          (1001,11):{},(1003,11):{},(1003,12):{},(1004,12):{}}
+    else:
+        assert groups == {(0,11):{0:50,65535:60},(0,12):{0:4,65535:5},
+                          (1001,11):{65535:60},(1003,11):{},(1003,12):{},(1004,12):{65535:5}}
+print('PASS L7 rev5 bytes and packets, independent policies, 65536 IDs across Parts')
 
 quality, = glob.glob(root+'/quality.wire.*')
 for ts,flag in [(0,256),(60000,8)]:

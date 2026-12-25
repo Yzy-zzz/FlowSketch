@@ -80,6 +80,24 @@ static void fs_write_rate(std::ostream &out, const char *name, uint64_t count,
 
 static void fs_write_distribution(std::ostream &out, const fs_stat_t *stat, unsigned metrics)
 {
+    for (unsigned flag : {FS_L7_BYTES, FS_L7_PACKETS})
+    {
+        if (!(metrics & flag)) continue;
+        out << (flag == FS_L7_BYTES ? ",\"l7_protocol_bytes\":{" : ",\"l7_protocol_packets\":{");
+        if (stat->l7)
+        {
+            bool comma = false;
+            for (const auto &entry : *stat->l7)
+            {
+                const uint64_t count = flag == FS_L7_BYTES ? entry.second.bytes : entry.second.packets;
+                if (!count) continue;
+                if (comma) out << ',';
+                out << '"' << entry.first << "\":" << count;
+                comma = true;
+            }
+        }
+        out << '}';
+    }
     if (metrics & FS_NETWORK_BYTES)
     {
         out << ",\"network_protocol_bytes\":";

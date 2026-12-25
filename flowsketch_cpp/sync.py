@@ -20,7 +20,7 @@ BASE = "/home/mesasoft/sapp_run"
 # Include only source inputs. Never ship wire/direct.*, deps, logs, WALs or captures.
 PATTERNS = (
     "CMakeLists.txt", "src/CMakeLists.txt", "src/*.cpp", "src/*.h",
-    "bin/*.inf", "bin/*.conf", "bin/*.json",
+    "bin/*.inf", "bin/flowsketch.conf", "bin/tableinfo.conf", "bin/*.json",
     "scripts/*.sh", "scripts/*.py", "scripts/*.cmake",
     "tests/CMakeLists.txt", "tests/*.cpp", "tests/*.py",
     "wire/*.sh", "wire/*.cpp", "wire/*.py", "wire/*.tsv", "wire/*.proto",

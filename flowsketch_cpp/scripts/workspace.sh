@@ -65,10 +65,16 @@ function collect_flowsketch_log() {
     fi
 }
 
-# Run from the private Sapp copy. All replay modes load the same two ClientHello parsers.
+# Run from the private Sapp copy. Load the L7 producer before the FlowSketch consumer.
 function prepare_flowsketch_plugins() {
     local base="${FLOWSKETCH_SAPP_BASE:-/home/mesasoft/sapp_run}" protocol
-    mkdir -p plug/protocol
+    mkdir -p plug/protocol plug/platform tsglog/app_proto_identify tsgconf
+    test "$(realpath -e "$base/plug/platform/app_proto_identify")" = "$base/plug/platform/app_proto_identify"
+    test -z "$(find "$base/plug/platform/app_proto_identify" -type l -print -quit)"
+    test -f "$base/tsgconf/tsg_l7_protocol.conf"
+    test "$(realpath -e "$base/tsgconf/tsg_l7_protocol.conf")" = "$base/tsgconf/tsg_l7_protocol.conf"
+    cp -R "$base/plug/platform/app_proto_identify" plug/platform/
+    cp "$base/tsgconf/tsg_l7_protocol.conf" tsgconf/
     for protocol in ssl quic; do
         test -z "$(find "$base/plug/protocol/$protocol" -type l -print -quit)"
         cp -R "$base/plug/protocol/$protocol" plug/protocol/

@@ -81,6 +81,37 @@ static void fs_transfer_optional(std::iostream &file, std::unique_ptr<T> &ptr, b
     fs_transfer(file, *ptr, saving);
 }
 
+// 回放积压时只暂存实际出现的 ID 和计数，不能直接写 std::map 对象。
+static void fs_transfer_l7(std::iostream &file, std::unique_ptr<fs_l7_groups_t> &groups, bool saving)
+{
+    uint32_t count = groups ? groups->size() : 0;
+    fs_transfer(file, count, saving);
+    if (count > 65536) throw std::runtime_error("invalid L7 group count");
+    if (saving)
+    {
+        if (!groups) return;
+        for (const auto &entry : *groups)
+        {
+            auto id = entry.first;
+            auto totals = entry.second;
+            fs_transfer(file, id, true);
+            fs_transfer(file, totals, true);
+        }
+    }
+    else if (count)
+    {
+        groups.reset(new fs_l7_groups_t);
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            uint16_t id = 0;
+            fs_protocol_t totals;
+            fs_transfer(file, id, false);
+            fs_transfer(file, totals, false);
+            if (!groups->emplace(id, totals).second) throw std::runtime_error("duplicate L7 group");
+        }
+    }
+}
+
 template<class Top>
 static void fs_transfer_top(std::iostream &file, std::unique_ptr<Top> &ptr, bool saving)
 {
@@ -124,6 +155,7 @@ static void fs_transfer_pane(std::iostream &file, fs_item_t *item, bool saving)
         fs_transfer_optional(file, s.sports, saving);
         fs_transfer_optional(file, s.dports, saving);
         fs_transfer_optional(file, s.protocols, saving);
+        fs_transfer_l7(file, s.l7, saving);
         fs_transfer_optional(file, s.durations, saving);
         fs_transfer_optional(file, s.flow_bytes, saving);
         fs_transfer_optional(file, s.flow_packets, saving);

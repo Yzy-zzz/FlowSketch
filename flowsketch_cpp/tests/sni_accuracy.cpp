@@ -28,8 +28,8 @@ static fs_address_t test_address(unsigned minute, unsigned i, bool source)
 // a fresh domain set. Compare a heavy head with nearly tied leaders.
 int main()
 {
-    const unsigned metrics = (1u << 25) - 1;  // revision 3, all 30 output fields
-    fs_plan_t plan{3,60,2,12,{{0,metrics,10}}, {}, {}};
+    const unsigned metrics = (1u << 27) - 1;  // revision 5, all 32 output fields
+    fs_plan_t plan{5,60,2,12,{{0,metrics,10}}, {}, {}};
     plan.outputs.enable_accuracy = true;
     struct Scenario { unsigned size; bool close; };
     const Scenario cases[] = {{200,false}, {1000,false}, {5000,false}, {10000,false}, {5000,true}};
@@ -56,6 +56,7 @@ int main()
                 {
                     fs_record_t record;
                     record.transport = worker ? 17 : 6;
+                    record.l7_id = i % 17;  // 同一 ID 跨线程合并，包含未识别组
                     record.src = test_address(minute, i, true);
                     record.dst = test_address(minute, i, false);
                     record.sport = i - 1;
@@ -75,7 +76,8 @@ int main()
             if (truth.domains.size() != size || truth.flows != 2*size ||
                 truth.flow.src.size() != size || truth.flow.dst.size() != size ||
                 truth.flow.sports.size() != size || truth.flow.dports.size() != 2 ||
-                truth.flow.protocols.size() != 4 ||
+                truth.flow.protocols.size() != 4 || truth.flow.l7_bytes.size() != 17 ||
+                truth.flow.l7_packets.size() != 17 ||
                 truth.flow.duration != uint64_t(size) * (size-1) * 1001 ||
                 truth.domains.at("m" + std::to_string(minute) + "-1.example") !=
                     (scenario.close ? 20000u : 20000000u))

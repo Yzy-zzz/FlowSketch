@@ -43,6 +43,8 @@ static const fs_metric_name_t g_metrics[] =
     {"avg_pps",                   FS_AVG_PPS},
     {"network_protocol_bytes",    FS_NETWORK_BYTES},
     {"network_protocol_packets",  FS_NETWORK_PACKETS},
+    {"l7_protocol_bytes",         FS_L7_BYTES},
+    {"l7_protocol_packets",       FS_L7_PACKETS},
     {"distinct_src_ip_v4",        FS_SRC_V4},
     {"distinct_src_ip_v6",        FS_SRC_V6},
     {"distinct_dst_ip_v4",        FS_DST_V4},
@@ -177,8 +179,9 @@ static void fs_read_profile(const char *file, fs_plan_t *plan, bool *live)
     for (const fs_metric_name_t &metric : g_metrics)
     {
         std::string key = std::string("enable_") + metric.name;
-        // 旧版配置没有 SNI 开关，沿用关闭状态。显式配置仍须严格校验。
-        bool optional = metric.flag == FS_TLS_DOMAINS || metric.flag == FS_TOP_SNI;
+        // 新增指标在旧配置中默认关闭。显式配置仍须严格校验。
+        bool optional = metric.flag == FS_TLS_DOMAINS || metric.flag == FS_TOP_SNI ||
+                        metric.flag == FS_L7_BYTES || metric.flag == FS_L7_PACKETS;
         if (fs_profile_number(file, "SYSTEM", key.c_str(), 0, 1, optional))
             system.metrics |= metric.flag;
     }

@@ -15,6 +15,8 @@ import static flowsketch.metrics.Contract.require;
 final class PlanTotals {
     private final Map<Integer,long[]> sums = new TreeMap<>();
     private final Map<Integer,long[]> protocols = new TreeMap<>();
+    // 状态编号 -> 协议 ID -> 双向计数。缺少状态表示未启用，空表表示零命中。
+    private final Map<Integer,Map<Integer,Long>> l7 = new HashMap<>();
     private final Map<Integer,BitSet> ports = new TreeMap<>();
     private final Map<Integer,Union> distinct = new TreeMap<>();
     private final Map<Integer,ItemsSketch<String>> heavy = new TreeMap<>();
@@ -40,6 +42,12 @@ final class PlanTotals {
                 add(sums.computeIfAbsent(id, k -> new long[values.getValueCount()]), values.getValueList());
                 break;
             case GROUP_SUM:
+                if (id == 11 || id == 12) {
+                    Map<Integer,Long> counts = l7.computeIfAbsent(id, k -> new TreeMap<>());
+                    for (Group group : e.getGroups().getValuesList())
+                        counts.merge(group.getCode(), group.getValue(0), Math::addExact);
+                    break;
+                }
                 // 高位是 IP 版本，低 8 位是传输层协议号。例如 IPv4 + TCP 编为 (4 << 8) | 6 = 1030。
                 for (Group group : e.getGroups().getValuesList()) {
                     int code = group.getCode();
@@ -122,6 +130,8 @@ final class PlanTotals {
         String[] extra = {"c2s_packets", "s2c_packets", "duration_us"};
         for (int k=101; k<=103; k++) if (sums.containsKey(k)) result.put(extra[k-101], sums.get(k)[0]);
         if (!protocols.isEmpty()) result.put("protocol_bytes_packets", protocols);
+        if (l7.containsKey(11)) result.put("l7_protocol_bytes", l7.get(11));
+        if (l7.containsKey(12)) result.put("l7_protocol_packets", l7.get(12));
         String[] hist = {"duration_hist_ms", "bytes_per_flow_hist", "packets_per_flow_hist"};
         for (int k=50; k<=52; k++) if (sums.containsKey(k)) result.put(hist[k-50], sums.get(k));
         ports.forEach((k,v) -> result.put(k==40 ? "distinct_src_port" : "distinct_dst_port", v.cardinality()));

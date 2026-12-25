@@ -40,6 +40,75 @@ public class MetricsTest {
         assertEquals(180L,top.get(0).get("estimate"));
     }
 
+    @Test public void oldL7BytesRemainBytesOnly() throws Exception {
+        WindowTotals w = new WindowTotals("lab-1",4,0,1,Collections.singleton("l7"));
+        for (byte[] raw : Samples.read("l7",0)) w.accept(Contract.parse(raw));
+        Map<String,Object> plan = system(w.finish(1));
+        Map<Integer,Long> bytes = (Map<Integer,Long>)plan.get("l7_protocol_bytes");
+        assertEquals(Long.valueOf(50),bytes.get(0));
+        assertEquals(Long.valueOf(60),bytes.get(65535));
+        assertFalse(plan.containsKey("l7_protocol_packets"));
+    }
+
+    @Test public void cppL7AcrossNodesAndMinutes() throws Exception {
+        List<byte[]> batch = Samples.read("l7-v5",0);
+        Collections.reverse(batch);
+        Set<String> nodes = new TreeSet<>(Arrays.asList("a","b"));
+        for (int width : new int[]{1,5}) {
+            WindowTotals w = new WindowTotals("lab-1",5,0,width,nodes);
+            for (String node : nodes) for (int i=width-1; i>=0; i--) for (byte[] raw : batch) {
+                Frame frame = Contract.parse(raw);
+                w.accept(frame.toBuilder().setNodeId(node).setPaneStartMs(i*60000L)
+                        .setSequence(frame.getSequence()+i*batch.size()).build());
+            }
+            Map<String,Object> out = w.finish(1);
+            assertEquals("complete",out.get("status"));
+            List<Map<String,Object>> plans = (List<Map<String,Object>>)out.get("plans");
+            Map<Integer,Long> l7 = (Map<Integer,Long>)system(out).get("l7_protocol_bytes");
+            assertEquals(2,l7.size());
+            assertEquals(Long.valueOf(100L*width),l7.get(0));
+            assertEquals(Long.valueOf(120L*width),l7.get(65535));
+            assertEquals(system(out).get("bytes"),l7.get(0)+l7.get(65535));
+            Map<Integer,Long> packets = (Map<Integer,Long>)system(out).get("l7_protocol_packets");
+            assertEquals(2,packets.size());
+            assertEquals(Long.valueOf(8L*width),packets.get(0));
+            assertEquals(Long.valueOf(10L*width),packets.get(65535));
+            assertEquals(system(out).get("packets"),packets.get(0)+packets.get(65535));
+            assertEquals(Collections.singletonMap(65535,120L*width),plans.get(1).get("l7_protocol_bytes"));
+            assertFalse(plans.get(1).containsKey("l7_protocol_packets"));
+            assertFalse(plans.get(2).containsKey("l7_protocol_bytes"));
+            assertFalse(plans.get(2).containsKey("l7_protocol_packets"));
+            assertEquals(Collections.emptyMap(),plans.get(3).get("l7_protocol_bytes"));
+            assertEquals(Collections.emptyMap(),plans.get(3).get("l7_protocol_packets"));
+            assertEquals(Collections.singletonMap(65535,10L*width),plans.get(4).get("l7_protocol_packets"));
+            assertFalse(plans.get(4).containsKey("l7_protocol_bytes"));
+            assertFalse(system(out).containsKey("protocol_bytes_packets"));
+        }
+    }
+
+    @Test public void rejectInvalidL7AndOverflow() throws Exception {
+        for (int state : new int[]{11,12}) {
+            Entry entry = Contract.parse(Samples.read("l7-v5",0).get(0)).getData().getEntriesList()
+                    .stream().filter(e -> e.getStateId()==state).findFirst().get();
+            checkL7Counter(entry);
+        }
+    }
+
+    private void checkL7Counter(Entry entry) {
+        Group group = entry.getGroups().getValues(0);
+        for (Group bad : Arrays.asList(group.toBuilder().setCode(65536).build(),
+                group.toBuilder().setCode(-1).build(), group.toBuilder().addValue(1).build(),
+                group.toBuilder().clearValue().build(),group.toBuilder().setValue(0,-1).build())) {
+            Entry wrong = entry.toBuilder().setGroups(Groups.newBuilder().addValues(bad)).build();
+            assertThrows(IllegalArgumentException.class, () -> Contract.validate(wrong,5));
+        }
+        Entry max = entry.toBuilder().setGroups(Groups.newBuilder()
+                .addValues(group.toBuilder().setValue(0,Long.MAX_VALUE))).build();
+        PlanTotals totals = new PlanTotals();
+        totals.update(max);
+        assertThrows(ArithmeticException.class, () -> totals.update(entry));
+    }
+
     @Test public void cppSniAcrossNodesAndMinutes() throws Exception {
         Set<String> nodes = new TreeSet<>(Arrays.asList("sni-0", "sni-1", "sni-2"));
         for (int width : new int[]{1,5}) {
@@ -76,6 +145,46 @@ public class MetricsTest {
             assertEquals(0.0,plans.get(3).get("distinct_domain_tls"));
             assertEquals(Collections.emptyList(),((Map<?,?>)plans.get(3).get("top_sni_bytes")).get("items"));
         }
+    }
+
+    @Test public void sappL7FromTwoWorkers() throws Exception {
+        checkSappL7(4);
+        checkSappL7(5);
+    }
+
+    private void checkSappL7(int revision) throws Exception {
+        long start = 1727671020000L;
+        WindowTotals w = new WindowTotals("lab-1",revision,start,1,Collections.singleton("sapp-2"));
+        for (byte[] raw : Samples.readWal(getClass().getResourceAsStream(
+                "/samples/sapp-2-rev"+revision+"-1727671020000.wal"),"sapp-2",start))
+            w.accept(Contract.parse(raw));
+        Map<String,Object> out = w.finish(10);
+        assertEquals("partial",out.get("status")); // 仅覆盖了这分钟的一部分
+        assertEquals(64,out.get("flags"));
+        assertEquals(Collections.emptyList(),out.get("missing_node_panes"));
+        List<Map<String,Object>> plans = (List<Map<String,Object>>)out.get("plans");
+        Map<Integer,Long> expected = new TreeMap<>();
+        expected.put(68,289L);
+        expected.put(2521,1242L);
+        assertEquals(expected,plans.get(1).get("l7_protocol_bytes"));
+        expected.put(32,71L);
+        assertEquals(expected,system(out).get("l7_protocol_bytes"));
+        assertEquals(1602L,system(out).get("bytes"));
+        if (revision == 5) {
+            Map<Integer,Long> packets = new TreeMap<>();
+            packets.put(68,4L);
+            packets.put(2521,1L);
+            assertEquals(packets,plans.get(1).get("l7_protocol_packets"));
+            packets.put(32,1L);
+            assertEquals(packets,system(out).get("l7_protocol_packets"));
+            assertEquals(6L,system(out).get("packets"));
+        } else {
+            assertFalse(system(out).containsKey("l7_protocol_packets"));
+        }
+        assertFalse(plans.get(2).containsKey("l7_protocol_packets"));
+        assertFalse(plans.get(2).containsKey("l7_protocol_bytes"));
+        assertTrue(system(out).containsKey("protocol_bytes_packets"));
+        assertEquals(1.0,(double)system(out).get("distinct_domain_tls"),0.01);
     }
 
     @Test public void sappSharedSniFromTwoWorkers() throws Exception {

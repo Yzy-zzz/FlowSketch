@@ -101,7 +101,15 @@ final class Contract {
                 require(e.getCounters().getValueCount() == 65, "H1 shape");
                 break;
             case GROUP_SUM:
-                require(e.hasGroups() && e.getGroups().getValuesCount() > 0, "missing groups");
+                // L7 字节和包数独立启用，空 Groups 表示相应指标零命中。
+                boolean l7 = e.getStateId() == 11 || e.getStateId() == 12;
+                require(e.hasGroups() && (l7 || e.getGroups().getValuesCount() > 0), "missing groups");
+                if (l7) {
+                    for (Group group : e.getGroups().getValuesList()) {
+                        require(group.getCode() >= 0 && group.getCode() <= 65535, "L7 protocol ID");
+                        require(group.getValueCount() == 1 && group.getValue(0) >= 0, "L7 counter");
+                    }
+                }
                 break;
             case PORT_BITMAP:
                 require(e.getBlob().size() == 8192, "port bitmap size");
