@@ -81,13 +81,14 @@ static void fs_transfer_optional(std::iostream &file, std::unique_ptr<T> &ptr, b
     fs_transfer(file, *ptr, saving);
 }
 
-static void fs_transfer_optional(std::iostream &file, std::unique_ptr<fs_top_t> &ptr, bool saving)
+template<class Top>
+static void fs_transfer_top(std::iostream &file, std::unique_ptr<Top> &ptr, bool saving)
 {
     bool used = ptr != NULL;
     fs_transfer(file, used, saving);
     if (!used) return;
     if (saving) ptr->serialize(file);
-    else ptr.reset(new fs_top_t(fs_top_t::deserialize(file)));
+    else ptr.reset(new Top(Top::deserialize(file)));
 }
 
 static void fs_transfer_optional(std::iostream &file, std::unique_ptr<fs_hll_t> &ptr, bool saving)
@@ -112,9 +113,9 @@ static void fs_transfer_pane(std::iostream &file, fs_item_t *item, bool saving)
         fs_transfer(file, s.s2c_bytes, saving);
         fs_transfer(file, s.duration_us, saving);
         fs_transfer(file, s.complete, saving);
-        fs_transfer_optional(file, s.sources, saving);
-        fs_transfer_optional(file, s.destinations, saving);
-        fs_transfer_optional(file, s.sni_bytes, saving);
+        fs_transfer_top(file, s.sources, saving);
+        fs_transfer_top(file, s.destinations, saving);
+        fs_transfer_top(file, s.sni_bytes, saving);
         fs_transfer_optional(file, s.tls_domains, saving);
         fs_transfer_optional(file, s.src4, saving);
         fs_transfer_optional(file, s.src6, saving);

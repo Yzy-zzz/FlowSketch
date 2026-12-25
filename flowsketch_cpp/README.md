@@ -120,7 +120,8 @@ CMake 将主配置、策略文件和 MAAT 表定义一起安装到副本的 `flo
 - 默认 `FLOWSKETCH_CLOCK=replay`。每线程待移交窗口数限制为 `max(2, min(4, max_windows))`，后台等待各线程越过窗口边界后合并。回放进度相差过大时，队首以外的旧窗通常写入临时文件。同时关闭本地报表和 WAL 时改用每线程最多 64 MiB 的内存缓存。退出时合并剩余窗口。
 - `FLOWSKETCH_CLOCK=platform` 在 CLOSE 读取 SDK 时间，后台定时推进空闲槽，留 1 秒宽限。每线程最多 3 个待移交窗口。结果放在独立的 `log/session.XXXXXX/`。常规回放结束后可在已核验容器的工程根目录运行 `bash scripts/clock_replay.sh 1`，用隔离文件输入测试平台时钟。
 - `complete` 表示行内统计有效性，`window_flags` 与本地封窗和 V1 Seal 一致。标记 64 和 256 增加不完整窗口数，单独出现时不会令整批 `valid=0`。另查日志中的 `reason_missing`、`estimated_worker`、`time_missing`、`dumpfile`，分别表示原因查询缺失、估算归窗、时间不可用、文件结束暂存次数。
-- 源、目的 IP 去重分别为 IPv4 和 IPv6 维护 Apache DataSketches HLL_4（lgK=12），跨线程先 Union，再合计两个地址族的估值。端口去重使用 65536 位位图。TopN 用字节加权 Frequent Items，先合并全部草图，再按估值排序，返回候选上下界、最大误差和边界确定性。IP 键是地址族加网络序十六进制，例 `4:c0a86bd4`。
+- 源、目的 IP 去重分别为 IPv4 和 IPv6 维护 Apache DataSketches HLL_4（lgK=12），跨线程先 Union，再合计两个地址族的估值。端口去重使用 65536 位位图。
+- TopN 用字节加权 Frequent Items，先合并全部草图，再按估值排序，返回候选上下界、最大误差和边界确定性。IP TopN 在内存中使用地址族和网络序地址字节。每条流入账时，源、目的键及其哈希分别按需计算一次，系统和命中策略复用，候选表仍各自更新。报表、回放暂存和 V1 的 `FI_UTF8` 状态沿用小写十六进制键，如 `4:c0a86bd4`。SNI 继续使用字符串键。
 - [Apache 官方发布页](https://datasketches.apache.org/docs/Community/Downloads.html) 的 [5.3.1 源码包](https://downloads.apache.org/datasketches/cpp/5.3.1/apache-datasketches-cpp-5.3.1-src.zip) 是本项目 [DataSketches 头文件](third_party/datasketches) 的来源。同步直接使用仓库内的文件，包括 common、fi、hll 的所需头文件目录及 LICENSE、NOTICE。构建使用 C++11，不需要修改 Sapp 或安装 DataSketches 动态库。
 
 ### 指标配置

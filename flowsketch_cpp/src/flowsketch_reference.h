@@ -49,7 +49,8 @@ struct fs_reference_t
         }
     }
 
-    static void ranking(std::ostream &out, const fs_top_t *top, unsigned limit,
+    template<class Top>
+    static void ranking(std::ostream &out, const Top *top, unsigned limit,
                         const fs_flow_reference_t::Weights &weights)
     {
         std::vector<const Item *> sorted;
@@ -65,7 +66,7 @@ struct fs_reference_t
         if (top) {
             const auto rows = fs_top_rows(*top);
             for (size_t i=0; i<rows.size() && i<limit; ++i) {
-                const auto &key = rows[i].get_item();
+                const auto &key = fs_top_text(rows[i].get_item());
                 if (i) out << ',';
                 out << "{\"exact_bytes\":" << weights.at(key)
                     << ",\"rank_in_exact_top\":" << ranks[key] << '}';

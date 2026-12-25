@@ -54,6 +54,15 @@ string packed(std::initializer_list<uint64_t> values) {
     for (auto n: values) b += varint(n);
     return b;
 }
+template<unsigned LgSize, class Top>
+string top_bytes(const Top *value) {
+    static const Top empty(LgSize);
+    std::ostringstream os;
+    (value ? *value : empty).serialize(os);
+    if (!os) throw std::runtime_error("FI serialization");
+    return os.str();
+}
+
 struct Parts {
     std::vector<string> data;
     unsigned revision;
@@ -101,17 +110,9 @@ struct Parts {
         }
         // 只在编码时补空状态，不为每个未命中的策略常驻分配草图和位图。
         // 合计 IP 数需要两个地址族，即使这一分钟只出现了 IPv4。
-        auto top = [&](unsigned k, const fs_top_t *value) {
-            static const fs_top_t empty_ip(12), empty_sni(FS_SNI_LG_SIZE);
-            const fs_top_t &empty = k == 23 ? empty_sni : empty_ip;
-            std::ostringstream os;
-            (value ? *value : empty).serialize(os);
-            if (!os) throw std::runtime_error("FI serialization");
-            append(id,k,os.str());
-        };
-        if (m & FS_TOP_SRC) top(20,s.sources.get());
-        if (m & FS_TOP_DST) top(21,s.destinations.get());
-        if (m & FS_TOP_SNI) top(23,s.sni_bytes.get());
+        if (m & FS_TOP_SRC) append(id,20,top_bytes<12>(s.sources.get()));
+        if (m & FS_TOP_DST) append(id,21,top_bytes<12>(s.destinations.get()));
+        if (m & FS_TOP_SNI) append(id,23,top_bytes<FS_SNI_LG_SIZE>(s.sni_bytes.get()));
         auto hll = [&](unsigned k, const fs_hll_t *value) {
             static const fs_hll_t empty(12, datasketches::HLL_4);
             std::ostringstream os;

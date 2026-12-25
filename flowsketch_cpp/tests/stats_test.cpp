@@ -134,10 +134,68 @@ static void test_sni_metrics()
     assert(std::abs(fs_hll_count(many.tls_domains.get()) - 2049) < 0.05 * 2049);
 }
 
+static void test_ip_top()
+{
+    // 系统只统计源，目的键在第一条命中策略里才需要。重复命中仍只计一次。
+    const unsigned both = FS_TOP_SRC | FS_TOP_DST;
+    fs_plan_t p{3,60,2,12,{{0,FS_TOP_SRC,3},{1,both,3},{2,both,3}},{},{}};
+    fs_slots_t hits = {2,1,2};
+    fs_pane_t pane;
+    auto r = row(9,0,443);
+    fs_pane_account(&pane, &p, &r, &hits, true);
+    assert(!pane.states[0].sources && !pane.states[2].destinations);
+    r.c2s_bytes = 30;
+    r.s2c_bytes = 20;
+    r.dst.bytes[3] = 8;
+    const fs_ip_key_t src4(r.src), dst4(r.dst);
+    r.src.bytes[15] = 0xff;  // IPv4 的后 12 字节不参与键或哈希
+    assert(src4 == fs_ip_key_t(r.src) && src4.hash() == fs_ip_key_t(r.src).hash());
+    fs_pane_account(&pane, &p, &r, &hits, true);
+    r.src.family = r.dst.family = 6;
+    const fs_ip_key_t src6(r.src), dst6(r.dst);
+    assert(src6.text() == "6:000000090000000000000000000000ff");
+    fs_pane_account(&pane, &p, &r, &hits, true);
+    r.src.bytes[15] = 0;
+    const fs_ip_key_t other6(r.src);
+    hits = {1};
+    fs_pane_account(&pane, &p, &r, &hits, true);
+    assert(!pane.states[0].destinations);
+    for (unsigned i = 0; i < 3; ++i)
+    {
+        const auto &s = pane.states[i];
+        assert(s.sources->get_estimate(src4) == 50 && s.sources->get_estimate(src6) == 50);
+        assert(s.sources->get_estimate(other6) == (i == 2 ? 0 : 50));
+        if (!i) continue;
+        assert(s.destinations->get_estimate(dst4) == 50);
+        assert(s.destinations->get_estimate(dst6) == (i == 2 ? 50 : 100));
+    }
+    const auto &top = *pane.states[0].sources;
+    const auto rows = fs_top_rows(top);
+    assert(rows.size() == 3 && rows[0].get_item() == src4 && rows[1].get_item() == other6);
+    assert(rows[2].get_item() == src6);
+
+    // 模拟老版字符串 FI 读新版状态，再写回给新版。下一次同地址更新应命中原键。
+    std::stringstream stream;
+    top.serialize(stream);
+    auto old = fs_top_t::deserialize(stream);
+    assert(old.get_estimate("4:00000009") == 50 && old.get_estimate(src6.text()) == 50);
+    auto data = old.serialize();
+    auto restored = fs_ip_top_t::deserialize(data.data(), data.size());
+    restored.update(src6, 12);
+    assert(restored.get_estimate(src6) == 62 && restored.get_num_active_items() == 3);
+    fs_top_t malformed(12);
+    malformed.update("4:0000000g", 1);
+    std::stringstream invalid;
+    malformed.serialize(invalid);
+    try { fs_ip_top_t::deserialize(invalid); assert(false); }
+    catch (const std::invalid_argument &) {}
+}
+
 int main()
 {
     test_distributions();
     test_sni_metrics();
+    test_ip_top();
     fs_plan_t p{1,60,4,12,{{0,FS_TOTALS|FS_TOP_SRC|FS_SRC_IPS|FS_DST_PORTS|FS_AVG_LENGTH,1},{1001,FS_TOTALS,0}},{}, {}};
     fs_pane_t panes[3], total;
     std::thread threads[3];
@@ -156,7 +214,7 @@ int main()
     fs_stat_update(&zero_port, &p.specs[0], &record, 12);
     assert(zero_port.dports->test(0));
     assert(std::abs(s.src4->get_estimate()-4)<0.01);
-    assert(s.sources->get_estimate("4:00000009")==180);
+    assert(s.sources->get_estimate(fs_ip_key_t(row(9,0,0).src))==180);
     std::ostringstream output;
     assert(fs_pane_write(output, &total, &p, 0, FS_PARTIAL, true));
     assert(output.str().find("\"avg_packet_length\":null")!=std::string::npos);
@@ -184,5 +242,12 @@ int main()
     fs_stat_update(&approximate, &p.specs[0], &record, 3);
     auto &sketch = *approximate.sources;
     assert(sketch.get_maximum_error()>0);
-    assert(sketch.get_lower_bound("4:000000f0")<=1000 && sketch.get_upper_bound("4:000000f0")>=1000);
+    const fs_ip_key_t heavy(record.src);
+    assert(sketch.get_lower_bound(heavy)<=1000 && sketch.get_upper_bound(heavy)>=1000);
+    auto packed = sketch.serialize();
+    auto old = fs_top_t::deserialize(packed.data(), packed.size());
+    assert(old.get_maximum_error() == sketch.get_maximum_error());
+    assert(old.get_total_weight() == sketch.get_total_weight());
+    assert(old.get_lower_bound("4:000000f0") == sketch.get_lower_bound(heavy));
+    assert(old.get_upper_bound("4:000000f0") == sketch.get_upper_bound(heavy));
 }

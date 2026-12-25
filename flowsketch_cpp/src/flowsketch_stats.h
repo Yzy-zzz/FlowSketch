@@ -135,7 +135,8 @@ struct fs_stat_t
     bool complete = true;
 
     std::unique_ptr<fs_protocols_t> protocols;
-    std::unique_ptr<fs_top_t> sources, destinations, sni_bytes;
+    std::unique_ptr<fs_ip_top_t> sources, destinations;
+    std::unique_ptr<fs_top_t> sni_bytes;
     std::unique_ptr<fs_hll_t> src4, src6, dst4, dst6, tls_domains;
     std::unique_ptr<fs_ports_t> sports, dports;
     std::unique_ptr<fs_histogram_t> durations, flow_bytes, flow_packets;

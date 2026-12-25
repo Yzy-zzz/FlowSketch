@@ -1,66 +1,113 @@
 // ============================================================================
 // flowsketch_sketch.cpp —— Apache DataSketches 5.3.1 算法封装（TopN 与基数去重）
-//   - TopN     : frequent_items_sketch<std::string>（按字节加权，输出估计值/上下界/边界确定性）
+//   - IP TopN 使用二进制键，SNI 继续使用字符串，两者都按双向字节加权。
 //   - IP 和域名去重使用 hll_sketch (HLL_4, lgK=12)，跨线程先 hll_union 再统一估值
 // ============================================================================
 
 #include "flowsketch_stats.h"
-#include <algorithm>
+#include <MurmurHash3.h>
+#include <cstring>
+#include <istream>
 #include <ostream>
+#include <stdexcept>
 
-// FI 用带地址族前缀的字符串，HLL 直接读原始地址字节。两种键不能混用。
-static std::string fs_ip_key(const fs_address_t *ip)
+fs_ip_key_t::fs_ip_key_t(const fs_address_t &ip) : data_{{0}}
+{
+    if (ip.family != 4 && ip.family != 6) throw std::invalid_argument("IP family");
+    data_[0] = ip.family;
+    const unsigned size = ip.family == 4 ? 4 : 16;
+    std::memcpy(data_.data() + 1, ip.bytes, size);
+    HashState hash;
+    MurmurHash3_x64_128(data_.data(), size + 1, 0, hash);
+    hash_ = hash.h1;
+}
+
+std::string fs_ip_key_t::text() const
 {
     static const char digits[] = "0123456789abcdef";
-    std::string key = ip->family == 4 ? "4:" : "6:";
-    int size = ip->family == 4 ? 4 : 16;
-
-    for (int i = 0; i < size; ++i)
+    std::string value(text_size(), ':');
+    value[0] = '0' + data_[0];
+    for (unsigned i = 1; i < value.size()/2; ++i)
     {
-        key += digits[ip->bytes[i] >> 4];
-        key += digits[ip->bytes[i] & 15];
+        value[2*i] = digits[data_[i] >> 4];
+        value[2*i+1] = digits[data_[i] & 15];
     }
-    return key;
+    return value;
 }
 
-void fs_top_add(std::unique_ptr<fs_top_t> &top, const fs_address_t *ip,
-                uint64_t bytes, unsigned lg_size)
+static unsigned fs_hex_digit(char c)
 {
-    if (bytes) fs_top_add(top, fs_ip_key(ip), bytes, lg_size);
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    throw std::invalid_argument("IP TopN hex digit");
 }
 
-void fs_top_add(std::unique_ptr<fs_top_t> &top, const std::string &key,
-                uint64_t bytes, unsigned lg_size)
+static fs_ip_key_t fs_parse_ip_key(const char *text, uint32_t length)
 {
-    if (!bytes) return;
-    if (!top) top.reset(new fs_top_t(lg_size));
-    top->update(key, bytes);
+    if (!((length == 10 && text[0] == '4') || (length == 34 && text[0] == '6')) || text[1] != ':')
+        throw std::invalid_argument("IP TopN key");
+    fs_address_t ip;
+    ip.family = text[0] - '0';
+    for (unsigned i = 2; i < length; i += 2)
+        ip.bytes[i/2-1] = (fs_hex_digit(text[i]) << 4) | fs_hex_digit(text[i+1]);
+    return fs_ip_key_t(ip);
 }
 
-void fs_top_merge(std::unique_ptr<fs_top_t> &dst, const fs_top_t *src, unsigned lg_size)
+// 只转换每个候选的键，保留 DataSketches 维护的总权重、误差偏移和候选权重。
+namespace datasketches {
+void serde<fs_ip_key_t>::serialize(std::ostream &out, const fs_ip_key_t *items, unsigned n) const
 {
-    if (!src) return;
-    if (!dst) dst.reset(new fs_top_t(lg_size));
-    dst->merge(*src);
+    for (unsigned i = 0; i < n; ++i)
+    {
+        const auto key = items[i].text();
+        serde<std::string>().serialize(out, &key, 1);
+    }
 }
 
-static bool fs_heavier_first(const fs_top_t::row &a, const fs_top_t::row &b)
+void serde<fs_ip_key_t>::deserialize(std::istream &in, fs_ip_key_t *items, unsigned n) const
 {
-    if (a.get_estimate() != b.get_estimate())
-        return a.get_estimate() > b.get_estimate();
-    return a.get_item() < b.get_item();
+    for (unsigned i = 0; i < n; ++i)
+    {
+        uint32_t length;
+        char text[34];
+        if (!in.read(reinterpret_cast<char *>(&length), sizeof(length)) ||
+            length > sizeof(text) || !in.read(text, length))
+            throw std::runtime_error("IP TopN stream");
+        new (items + i) fs_ip_key_t(fs_parse_ip_key(text, length));
+    }
 }
 
-// 合并所有线程的候选后才取前 N。提前截断会漏掉每个线程都排在 N 之后的全局大户。
-// 报表和对照表使用相同的候选顺序，精确排名单独从全量键计算。
-std::vector<fs_top_t::row> fs_top_rows(const fs_top_t &top)
+size_t serde<fs_ip_key_t>::serialize(void *ptr, size_t capacity, const fs_ip_key_t *items, unsigned n) const
 {
-    auto rows = top.get_frequent_items(datasketches::NO_FALSE_NEGATIVES, 0);
-    std::sort(rows.begin(), rows.end(), fs_heavier_first);
-    return rows;
+    size_t used = 0;
+    for (unsigned i = 0; i < n; ++i)
+    {
+        const auto key = items[i].text();
+        used += serde<std::string>().serialize(static_cast<char *>(ptr) + used, capacity - used, &key, 1);
+    }
+    return used;
 }
 
-void fs_top_write(std::ostream &out, const fs_top_t *top, unsigned n)
+size_t serde<fs_ip_key_t>::deserialize(const void *ptr, size_t capacity, fs_ip_key_t *items, unsigned n) const
+{
+    const char *data = static_cast<const char *>(ptr);
+    size_t used = 0;
+    for (unsigned i = 0; i < n; ++i)
+    {
+        uint32_t length;
+        check_memory_size(sizeof(length), capacity - used);
+        std::memcpy(&length, data + used, sizeof(length));
+        used += sizeof(length);
+        check_memory_size(length, capacity - used);
+        new (items + i) fs_ip_key_t(fs_parse_ip_key(data + used, length));
+        used += length;
+    }
+    return used;
+}
+}
+
+template<class Top>
+void fs_top_write(std::ostream &out, const Top *top, unsigned n)
 {
     uint64_t error = top ? top->get_maximum_error() : 0;
     bool certain = true;
@@ -71,9 +118,9 @@ void fs_top_write(std::ostream &out, const fs_top_t *top, unsigned n)
         size_t count = std::min<size_t>(n, rows.size());
         for (size_t i = 0; i < count; ++i)
         {
-            const fs_top_t::row &row = rows[i];
+            const auto &row = rows[i];
             if (i) out << ',';
-            out << "{\"key\":\"" << row.get_item() << "\",\"estimate\":" << row.get_estimate()
+            out << "{\"key\":\"" << fs_top_text(row.get_item()) << "\",\"estimate\":" << row.get_estimate()
                 << ",\"lower\":" << row.get_lower_bound() << ",\"upper\":" << row.get_upper_bound() << '}';
         }
 
@@ -84,6 +131,9 @@ void fs_top_write(std::ostream &out, const fs_top_t *top, unsigned n)
     }
     out << "],\"boundary_certain\":" << (certain ? "true" : "false") << '}';
 }
+
+template void fs_top_write(std::ostream &, const fs_ip_top_t *, unsigned);
+template void fs_top_write(std::ostream &, const fs_top_t *, unsigned);
 
 static const unsigned FS_HLL_LG_K = 12;
 

@@ -111,11 +111,37 @@ static void fs_update_protocol(fs_stat_t *stat, const fs_record_t *record,
     fs_add_counter(&group->packets, packets, &stat->complete);
 }
 
-static void fs_update_addresses(fs_stat_t *stat, unsigned metrics, const fs_record_t *record,
-                                uint64_t bytes, unsigned lg_size)
+// C++11 下用就地构造延迟生成键。未开启 TopN 时只初始化标志，不清零两个键。
+class fs_cached_ip_t
 {
-    if (metrics & FS_TOP_SRC) fs_top_add(stat->sources, &record->src, bytes, lg_size);
-    if (metrics & FS_TOP_DST) fs_top_add(stat->destinations, &record->dst, bytes, lg_size);
+    bool ready_;
+    union { fs_ip_key_t key_; };
+public:
+    fs_cached_ip_t() : ready_(false) {}
+    const fs_ip_key_t &get(const fs_address_t &ip)
+    {
+        if (!ready_)
+        {
+            new (&key_) fs_ip_key_t(ip);
+            ready_ = true;
+        }
+        return key_;
+    }
+};
+
+// 缓存只在一次入账内有效。每个方向由首个启用该指标的统计对象计算，其余策略复用。
+struct fs_flow_keys_t
+{
+    fs_cached_ip_t src, dst;
+};
+
+static void fs_update_addresses(fs_stat_t *stat, unsigned metrics, const fs_record_t *record,
+                                uint64_t bytes, unsigned lg_size, fs_flow_keys_t &keys)
+{
+    if (bytes && (metrics & FS_TOP_SRC))
+        fs_top_add(stat->sources, keys.src.get(record->src), bytes, lg_size);
+    if (bytes && (metrics & FS_TOP_DST))
+        fs_top_add(stat->destinations, keys.dst.get(record->dst), bytes, lg_size);
     if (metrics & FS_SRC_PORTS) fs_get_or_create(stat->sports)->set(record->sport);
     if (metrics & FS_DST_PORTS) fs_get_or_create(stat->dports)->set(record->dport);
 
@@ -133,8 +159,8 @@ static void fs_update_addresses(fs_stat_t *stat, unsigned metrics, const fs_reco
 }
 
 // 每次只更新一个统计对象。系统和各条策略可以为同一条流选择不同的指标。
-void fs_stat_update(fs_stat_t *stat, const fs_spec_t *spec, const fs_record_t *record,
-                    unsigned lg_size)
+static void fs_stat_update(fs_stat_t *stat, const fs_spec_t *spec, const fs_record_t *record,
+                           unsigned lg_size, fs_flow_keys_t &keys)
 {
     unsigned metrics = spec->metrics;
     uint64_t bytes = record->c2s_bytes;
@@ -170,7 +196,14 @@ void fs_stat_update(fs_stat_t *stat, const fs_spec_t *spec, const fs_record_t *r
     }
     if (metrics & (FS_NETWORK_BYTES | FS_NETWORK_PACKETS))
         fs_update_protocol(stat, record, bytes, packets);
-    fs_update_addresses(stat, metrics, record, bytes, lg_size);
+    fs_update_addresses(stat, metrics, record, bytes, lg_size, keys);
+}
+
+void fs_stat_update(fs_stat_t *stat, const fs_spec_t *spec, const fs_record_t *record,
+                    unsigned lg_size)
+{
+    fs_flow_keys_t keys;
+    fs_stat_update(stat, spec, record, lg_size, keys);
 }
 
 // -------------------- 窗口内分发与跨线程合并 --------------------
@@ -189,7 +222,8 @@ void fs_pane_account(fs_pane_t *pane, const fs_plan_t *plan, const fs_record_t *
     if (record->estimated_close) pane->flags |= FS_ESTIMATED_CLOSE;
 
     // 扫描失败仍保留系统统计。未知命中范围时不能把策略当成正常的零流量。
-    fs_stat_update(&pane->states[0], &plan->specs[0], record, plan->lg_size);
+    fs_flow_keys_t keys;
+    fs_stat_update(&pane->states[0], &plan->specs[0], record, plan->lg_size, keys);
     if (!match_ok)
     {
         pane->flags |= FS_SCAN_ERROR;
@@ -205,7 +239,7 @@ void fs_pane_account(fs_pane_t *pane, const fs_plan_t *plan, const fs_record_t *
     {
         unsigned slot = (*matched)[i];
         if (i > 0 && slot == (*matched)[i - 1]) continue;
-        fs_stat_update(&pane->states[slot], &plan->specs[slot], record, plan->lg_size);
+        fs_stat_update(&pane->states[slot], &plan->specs[slot], record, plan->lg_size, keys);
     }
 }
 
