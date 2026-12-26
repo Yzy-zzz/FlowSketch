@@ -1,4 +1,4 @@
-"""Check full revision 3/4/5 reports against enable_accuracy output. No address or name output."""
+"""Check full revision 3/4/5/6/7/8 reports against enable_accuracy output. No address or name output."""
 from __future__ import division, print_function
 import collections
 import json
@@ -12,8 +12,8 @@ EXACT = ("flows", "packets", "bytes", "c2s_packets", "s2c_packets", "c2s_bytes",
          "network_protocol_bytes", "network_protocol_packets", "l7_protocol_bytes", "l7_protocol_packets")
 RATIOS = ("avg_packet_length", "avg_bytes_per_flow", "avg_packets_per_flow", "avg_bps", "avg_pps")
 HLL = ("distinct_src_ip", "distinct_dst_ip", "distinct_src_ip_v4", "distinct_src_ip_v6",
-       "distinct_dst_ip_v4", "distinct_dst_ip_v6", "distinct_domain_tls")
-TOP = ("top_src_ip_bytes", "top_dst_ip_bytes", "top_sni_bytes")
+       "distinct_dst_ip_v4", "distinct_dst_ip_v6", "distinct_domain_tls", "distinct_domain_http")
+TOP = ("top_src_ip_bytes", "top_dst_ip_bytes", "top_sni_bytes", "top_host_bytes", "top_host_requests")
 HIST = ("duration_hist", "bytes_per_flow_hist", "packets_per_flow_hist")
 METRICS = EXACT + RATIOS + HLL + TOP + HIST
 
@@ -31,18 +31,19 @@ def percent(num, den):
     return "%.7f%%" % (100 * num / den) if den else "NA"
 
 
-def compare_top(data, ref):
+def compare_top(data, ref, name):
+    field = "exact_requests" if name == "top_host_requests" else "exact_bytes"
     items = data["items"]
     require(len(items) == len(ref["reported"]) == len(set(i["key"] for i in items)), "rank keys")
     require(items == sorted(items, key=lambda x: (-x["estimate"], x["key"])), "rank order")
     result = collections.Counter(expected=ref["top_count"], returned=len(items),
                                  certain=int(data["boundary_certain"]), windows=1)
     for i, (item, truth) in enumerate(zip(items, ref["reported"])):
-        n, rank = truth["exact_bytes"], truth["rank_in_exact_top"]
+        n, rank = truth[field], truth["rank_in_exact_top"]
         result["hit"] += int(rank > 0)
         result["ordered"] += int(rank == i + 1)
-        result["error_B"] += abs(item["estimate"] - n)
-        result["weight_B"] += n
+        result["absolute_error"] += abs(item["estimate"] - n)
+        result["weight"] += n
         result["outside"] += int(not item["lower"] <= n <= item["upper"])
     return result
 
@@ -86,6 +87,10 @@ def compare(path):
                 required.remove("l7_protocol_bytes")
             if r["revision"] < 5:
                 required.remove("l7_protocol_packets")
+            if r["revision"] < 6:
+                required.difference_update(("distinct_domain_http", "top_host_bytes"))
+            if r["revision"] < 7:
+                required.remove("top_host_requests")
             require(required <= set(r), "system requires all metrics")
         if "l7_protocol_bytes" in r:
             require(sum(r["l7_protocol_bytes"].values()) == ref["bytes"], "L7 byte coverage")
@@ -128,7 +133,7 @@ def compare(path):
                 count[name + "_empty"] += 1
         for name in fields.intersection(TOP):
             truth = ref if name == "top_sni_bytes" else ref[name]
-            tops[plan, name].update(compare_top(r[name], truth))
+            tops[plan, name].update(compare_top(r[name], truth, name))
         for name, unit in zip(HIST, ("ms","B","packets")):
             if name in fields:
                 count["covered"] += compare_hist(r[name], ref[name], f, unit)
@@ -138,7 +143,7 @@ def compare(path):
                   "flows", f, "bytes", b, "packets", p, "src/dst ports", ref["distinct_src_port"],
                   ref["distinct_dst_port"], "protocol packets", json.dumps(ref["network_protocol_packets"]))
             print("  exact/estimated", " ".join("%s=%d/%.4f" % (
-                name,ref["distinct"] if name=="distinct_domain_tls" else ref[name],r[name]) for name in HLL))
+                name,ref["distinct"] if name=="distinct_domain_tls" else ref[name],r[name]) for name in HLL if name in fields))
             print("  p95", " ".join("%s=%s in %s" % (name,ref[name]["p95"],r[name]["p95"]) for name in HIST))
     require(included[0] > 0, "no complete windows")
     for plan in sorted(ids):
@@ -155,7 +160,7 @@ def compare(path):
                 continue
             t = tops[plan,name]
             print(" ",name,"hits %d/%d returned %d same_rank %d WAPE %s outside %d certain %d/%d" %
-                  (t["hit"],t["expected"],t["returned"],t["ordered"],percent(t["error_B"],t["weight_B"]),
+                  (t["hit"],t["expected"],t["returned"],t["ordered"],percent(t["absolute_error"],t["weight"]),
                    t["outside"],t["certain"],t["windows"]))
 
 

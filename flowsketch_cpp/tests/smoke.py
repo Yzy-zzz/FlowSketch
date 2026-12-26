@@ -5,28 +5,7 @@ import re
 import struct
 import sys
 from quic_initial import frame as quic_frame
-
-
-def checksum(data):
-    data += b"\0" * (len(data) % 2)
-    value = sum(struct.unpack("!%dH" % (len(data) // 2), data))
-    while value >> 16:
-        value = (value >> 16) + (value & 65535)
-    return 65535 - value
-
-
-def ipv4(src, dst, protocol, data):
-    mac1, mac2 = b"\x02\0\0\0\0\x01", b"\x02\0\0\0\0\x02"
-    eth = (mac2 + mac1 if src == client else mac1 + mac2) + b"\x08\x00"
-    ip = struct.pack("!BBHHHBBHII", 0x45, 0, len(data) + 20, 1, 0, 64, protocol, 0, src, dst)
-    return eth + ip[:10] + struct.pack("!H", checksum(ip)) + ip[12:] + data
-
-
-def tcp(seq, ack, flags, data=b"", reverse=False):
-    src, dst, sport, dport = (server, client, 443, 41000) if reverse else (client, server, 41000, 443)
-    seg = struct.pack("!HHIIBBHHH", sport, dport, seq, ack, 0x50, flags, 8192, 0, 0) + data
-    pseudo = struct.pack("!IIHH", src, dst, 6, len(seg))
-    return ipv4(src, dst, 6, seg[:16] + struct.pack("!H", checksum(pseudo + seg)) + seg[18:])
+from synthetic import ipv4, tcp, write_pcap
 
 
 def vector(data):
@@ -53,10 +32,7 @@ packets = [
 ]
 
 if sys.argv[1] == "generate":
-    with open("shared-sni.pcap" if shared else "smoke.pcap", "wb") as f:
-        f.write(struct.pack("<IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1))
-        for index, packet in enumerate(packets):
-            f.write(struct.pack("<4I", 1727671020, index * 1000, len(packet), len(packet)) + packet)
+    write_pcap("shared-sni.pcap" if shared else "smoke.pcap", packets)
 elif sys.argv[1] == "check":
     with open("log/flowsketch.log") as f:
         log = f.read()
@@ -80,7 +56,9 @@ elif sys.argv[1] == "check":
              [("example.com", len(packets[4])), ("flowsketch.example", sum(map(len, packets[:4])))])
     expected = [dict(key=key, estimate=size, lower=size, upper=size) for key, size in sizes]
     for plan, limit in [(0, 10), (1001, 1)]:
-        assert rows[plan]["revision"] == 5 and abs(rows[plan]["distinct_domain_tls"] - len(sizes)) < 0.01
+        assert rows[plan]["revision"] == 8 and abs(rows[plan]["distinct_domain_tls"] - len(sizes)) < 0.01
+        assert rows[plan]["distinct_domain_http"] == 0 and not rows[plan]["top_host_bytes"]["items"]
+        assert not rows[plan]["top_host_requests"]["items"]
         assert sum(rows[plan]["l7_protocol_bytes"].values()) == rows[plan]["bytes"]
         assert sum(rows[plan]["l7_protocol_packets"].values()) == rows[plan]["packets"]
         assert rows[plan]["top_sni_bytes"] == dict(items=expected[:limit], max_error=0,

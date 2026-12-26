@@ -7,6 +7,7 @@
 //        - PENDING (首包) : 分配 16 字节 *pme 记录首/末包时间，返回 GIVEME
 //        - DATA    (后续包): 更新末包时间，返回 GIVEME
 //        - SSL / QUIC 协议回调独立于上述状态，在 ClientHello 时将首个有效 SNI 写入 bridge
+//        - HTTP 每次请求的有效 Host 在流级 bridge 累计，按重组后的请求和响应边界结算字节
 //        - CLOSE   (流结束): fs_on_close  读累计字节/包数、L7 ID 和 SNI、算时长、MAAT 匹配、写入本线程窗口
 //   3. FLOWSKETCH_DESTROY 收拢各线程 EOF 统计，等后台线程合并尾窗，再检查 Kafka 是否还有未确认的批次。
 // ============================================================================
@@ -48,6 +49,7 @@ struct fs_thread_t
     uint64_t reason_missing = 0, time_estimated = 0, time_missing = 0, dumpfile = 0;
     uint64_t tcp = 0, udp = 0, no_project = 0, scan_errors = 0;
     uint64_t tls_sni = 0, quic_sni = 0, sni_errors = 0;
+    fs_http_counts_t http;
     uint64_t l7_zero = 0, l7_nonzero = 0;
     uint64_t tcp_callbacks = 0, retrans = 0, unordered = 0, reordered = 0;
 };
@@ -63,6 +65,8 @@ struct fs_runtime_t
     int udp_id = -1;
     int l7_label_id = -1;
     int sni_bridge_id = -1;
+    int http_bridge_id = -1;
+    bool http_bytes = false;
     bool probe_tcp = false;
     bool live = false;
     std::string output;
@@ -131,7 +135,7 @@ static void fs_read_address(const streaminfo *stream, fs_record_t *record)
 }
 
 // CLOSE 时一次读出整条流的双向计数。若在 DATA 回调中也累加包数，结算时就会重复计数。
-static bool fs_read_counters(streaminfo *stream, bool tcp, fs_record_t *record)
+static bool fs_read_counters(streaminfo *stream, bool tcp, fs_record_t *record, const tcp_flow_stat *&stat)
 {
     int project_id = tcp ? g_fs->tcp_id : g_fs->udp_id;
     const void *value = project_req_get_struct(stream, project_id);
@@ -141,7 +145,7 @@ static bool fs_read_counters(streaminfo *stream, bool tcp, fs_record_t *record)
     record->transport = tcp ? 6 : 17;
     if (tcp)
     {
-        const tcp_flow_stat *stat = (const tcp_flow_stat *)value;
+        stat = static_cast<const tcp_flow_stat *>(value);
         record->c2s_packets = stat->C2S_all_pkt;
         record->s2c_packets = stat->S2C_all_pkt;
         record->c2s_bytes = stat->C2S_all_byte_raw;
@@ -284,7 +288,8 @@ static void fs_on_close(streaminfo *stream, void **pme, int thread, void *packet
         return;
     }
     // 平台指针只在回调期间有效。后续窗口只接收复制到 record 里的数值。
-    bool available = fs_read_counters(stream, tcp, &record);
+    const tcp_flow_stat *tcp_stat = nullptr;
+    bool available = fs_read_counters(stream, tcp, &record, tcp_stat);
     if (!available) { ++ctx->no_project; ++worker->errors; }
     if (!g_fs->live && !eof && !(reuse && available))
     {
@@ -317,6 +322,8 @@ static void fs_on_close(streaminfo *stream, void **pme, int thread, void *packet
         if (tcp) ++ctx->tls_sni;
         else ++ctx->quic_sni;
     }
+    if (tcp && g_fs->http_bridge_id >= 0)
+        fs_http_close(g_fs->http_bridge_id, stream, g_fs->http_bytes ? tcp_stat : nullptr, &record, ctx->http);
     bool ok = fs_maat_scan(&g_fs->maat, &g_fs->plan, worker, stream, thread);
     if (!ok) ++ctx->scan_errors;
     if (eof)
@@ -414,6 +421,15 @@ extern "C" UCHAR FLOWSKETCH_UDP_ENTRY(streaminfo *stream, void **pme, int thread
     return fs_process(stream, pme, thread, packet, false);
 }
 
+extern "C" UCHAR FLOWSKETCH_HTTP_ENTRY(stSessionInfo *session, void **pme, int thread,
+                                       streaminfo *stream, void *)
+{
+    if (g_fs && g_fs->http_bridge_id >= 0 && thread >= 0 && (size_t)thread < g_fs->threads.size())
+        fs_http_capture(g_fs->http_bridge_id, g_fs->http_bytes ? g_fs->tcp_id : -1,
+                        stream, session, pme, g_fs->threads[thread].http);
+    return PROT_STATE_GIVEME;
+}
+
 static UCHAR fs_client_hello(stSessionInfo *session, int thread, streaminfo *stream, bool tls)
 {
     if (g_fs && thread >= 0 && (size_t)thread < g_fs->threads.size() &&
@@ -507,6 +523,16 @@ extern "C" int FLOWSKETCH_INIT(void)
                                     "FS L7 project=L7_PROTOCOL_LABEL id=%d", runtime->l7_label_id);
             break;
         }
+        for (const auto &spec : runtime->plan.specs)
+        {
+            if (spec.metrics & FS_TOP_HOST) runtime->http_bytes = true;
+            if (!(spec.metrics & FS_HTTP_METRICS) || runtime->http_bridge_id >= 0) continue;
+            runtime->http_bridge_id = fs_http_init();
+            if (runtime->http_bridge_id < 0)
+                throw std::runtime_error("FLOWSKETCH_HTTP bridge creation or free callback registration failed");
+            MESA_handle_runtime_log(runtime->log_handle, RLOG_LV_INFO, FLOWSKETCH,
+                                    "FS HTTP bridge=FLOWSKETCH_HTTP id=%d", runtime->http_bridge_id);
+        }
         runtime->sni_bridge_id = fs_sni_init();
         if (runtime->sni_bridge_id < 0)
             throw std::runtime_error("FLOWSKETCH_SNI bridge creation or free callback registration failed");
@@ -552,6 +578,15 @@ static void fs_finish_thread(fs_thread_t *ctx, unsigned thread)
     MESA_handle_runtime_log(g_fs->log_handle, RLOG_LV_INFO, FLOWSKETCH,
                             "FS sni worker=%u tls_close=%" PRIu64 " quic_close=%" PRIu64
                             " store_errors=%" PRIu64, thread, ctx->tls_sni, ctx->quic_sni, ctx->sni_errors);
+    const auto &h = ctx->http;
+    if (g_fs->http_bridge_id >= 0)
+        MESA_handle_runtime_log(g_fs->log_handle, RLOG_LV_INFO, FLOWSKETCH,
+            "FS http worker=%u entries=%" PRIu64 " fields=%" PRIu64 " valid=%" PRIu64
+            " invalid=%" PRIu64 " duplicates=%" PRIu64 " closes=%" PRIu64
+            " multi=%" PRIu64 " store_errors=%" PRIu64 " assigned_bytes=%" PRIu64
+            " unassigned_bytes=%" PRIu64 " missed_boundaries=%" PRIu64,
+            thread, h.entries, h.fields, h.valid, h.invalid, h.duplicates, h.closes, h.multi, h.errors,
+            h.assigned, h.unassigned, h.missed);
     if (g_fs->l7_label_id >= 0)
         MESA_handle_runtime_log(g_fs->log_handle, RLOG_LV_INFO, FLOWSKETCH,
                                 "FS l7 worker=%u nonzero=%" PRIu64 " zero=%" PRIu64,

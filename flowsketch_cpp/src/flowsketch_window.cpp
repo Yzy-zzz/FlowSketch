@@ -148,6 +148,9 @@ static void fs_transfer_pane(std::iostream &file, fs_item_t *item, bool saving)
         fs_transfer_top(file, s.destinations, saving);
         fs_transfer_top(file, s.sni_bytes, saving);
         fs_transfer_optional(file, s.tls_domains, saving);
+        fs_transfer_top(file, s.host_bytes, saving);
+        fs_transfer_top(file, s.host_requests, saving);
+        fs_transfer_optional(file, s.http_domains, saving);
         fs_transfer_optional(file, s.src4, saving);
         fs_transfer_optional(file, s.src6, saving);
         fs_transfer_optional(file, s.dst4, saving);

@@ -90,6 +90,11 @@ int main()
     plan.specs[0].metrics |= FS_TLS_DOMAINS | FS_TOP_SNI | FS_L7_BYTES | FS_L7_PACKETS;
     row.l7_id = 65535;
     row.sni = "spill.example";
+    plan.specs[0].metrics |= FS_HTTP_METRICS;
+    row.hosts["a.example"].requests = 2;
+    row.hosts["b.example"].requests = 1;
+    row.hosts["a.example"].bytes = 66;
+    row.hosts["b.example"].bytes = 33;
     plan.specs[0].top = 1;
     row.src.family = row.dst.family = 4;
     row.src.bytes[3] = 7;
@@ -134,6 +139,12 @@ int main()
         assert(std::abs(estimate - 1.0) < 0.01);
         assert(line.find("\"key\":\"4:00000007\",\"estimate\":99,") != std::string::npos);
         assert(line.find("\"distinct_domain_tls\":1") != std::string::npos);
+        assert(line.find("\"distinct_domain_http\":2") != std::string::npos);
+        assert(line.find("\"key\":\"a.example\",\"estimate\":66,") != std::string::npos);
+        assert(exact.find("\"distinct_domain_http\":2") != std::string::npos);
+        assert(exact.find("\"exact_bytes\":66,") != std::string::npos);
+        assert(line.find("\"key\":\"a.example\",\"estimate\":2,") != std::string::npos);
+        assert(exact.find("\"exact_requests\":2,") != std::string::npos);
         assert(line.find("\"key\":\"spill.example\",\"estimate\":99,") != std::string::npos);
         assert(line.find("\"samples\":1,\"buckets\":[0,0,1,") != std::string::npos);
     }

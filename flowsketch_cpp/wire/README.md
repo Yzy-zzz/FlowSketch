@@ -6,8 +6,26 @@ The original `/home/mesasoft/sapp_run` is read-only. The scripts check the confi
 hostname, take `.flowsketch.lock` and reuse the isolated `sapp_run` baseline
 created by `bash scripts/replay.sh`. The MESA SDK is required.
 On an image without the historical captures, `bash scripts/replay.sh --smoke`
-checks the build and synthetic TLS/QUIC/DNS replay. It does not generate the
+checks the build and synthetic TLS/QUIC/DNS/HTTP replay. It does not generate the
 long-capture fixtures required by the full wire suite below.
+
+Revision 8 sends state 25 (`top_host_bytes`, FI_UTF8, lg 10). Weights count
+observed HTTP/1.x message bytes in the reassembled request and response
+streams, including headers and transfer framing. The collector omits
+unattributed bytes and reports `attribution=http_message_bytes`. Readers
+support historical state 22 separately and reject mixing it with state 25.
+
+Revision 7 adds state 24 (`top_host_requests`, FI_UTF8, lg 10). Each valid
+request adds one to the normalized Host's weight, including repeated requests
+on the same TCP connection. Merge independently of state 22. Weights and
+error bounds are in requests. Older configurations omit state 24.
+
+Revision 6 adds HTTP Host state 34 (HLL_4, lgK 12) and state 22 (FI_UTF8,
+lg 10). Each request contributes its first valid Host. At TCP close the
+collector apportions both directions' bytes by valid request count. It rounds
+cumulative shares to the nearest byte in lexicographic Host order, with ties
+rounded up. The FI bounds describe sketch error on those assigned weights.
+The local and Flink rankings expose `attribution=estimated_by_request_count`.
 
 Revision 5 adds state 12 (`l7_protocol_packets`) alongside revision 4 state 11
 (`l7_protocol_bytes`). Both use `GROUP_SUM` with the first raw uint16 protocol ID

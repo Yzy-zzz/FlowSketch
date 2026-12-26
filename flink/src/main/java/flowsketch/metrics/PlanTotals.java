@@ -66,10 +66,10 @@ final class PlanTotals {
                 distinct.computeIfAbsent(id, k -> new Union(12)).update(h);
                 break;
             case FI_UTF8:
-                // IP 或 SNI 在每个节点都排不到前 N，合计后却可能上榜，所以先合并频率草图。
+                // IP、SNI 或 Host 在每个节点都排不到前 N，合计后却可能上榜，所以先合并频率草图。
                 ItemsSketch<String> f = ItemsSketch.getInstance(
                         Memory.wrap(e.getBlob().toByteArray()), new ArrayOfStringsSerDe());
-                ItemsSketch<String> all = heavy.computeIfAbsent(id, k -> new ItemsSketch<>(k == 23 ? 1024 : 4096));
+                ItemsSketch<String> all = heavy.computeIfAbsent(id, k -> new ItemsSketch<>(k == 20 || k == 21 ? 4096 : 1024));
                 require(f.getStreamLength() >= 0 && f.getMaximumMapCapacity() == all.getMaximumMapCapacity(),
                         "FI specification");
                 Math.addExact(f.getStreamLength(), all.getStreamLength());
@@ -135,8 +135,9 @@ final class PlanTotals {
         String[] hist = {"duration_hist_ms", "bytes_per_flow_hist", "packets_per_flow_hist"};
         for (int k=50; k<=52; k++) if (sums.containsKey(k)) result.put(hist[k-50], sums.get(k));
         ports.forEach((k,v) -> result.put(k==40 ? "distinct_src_port" : "distinct_dst_port", v.cardinality()));
-        String[] hllNames = {"distinct_src_ip_v4","distinct_src_ip_v6","distinct_dst_ip_v4","distinct_dst_ip_v6"};
-        distinct.forEach((k,v) -> result.put(k == 35 ? "distinct_domain_tls" : hllNames[k-30], v.getEstimate()));
+        String[] hllNames = {"distinct_src_ip_v4","distinct_src_ip_v6","distinct_dst_ip_v4","distinct_dst_ip_v6",
+                             "distinct_domain_http","distinct_domain_tls"};
+        distinct.forEach((k,v) -> result.put(hllNames[k-30], v.getEstimate()));
         // 两个地址族互斥，分别完成并集后才可相加。只配置单一地址族时不推断另一族为零。
         if (distinct.containsKey(30) && distinct.containsKey(31))
             result.put("distinct_src_ip", distinct.get(30).getEstimate() + distinct.get(31).getEstimate());
@@ -144,7 +145,15 @@ final class PlanTotals {
             result.put("distinct_dst_ip", distinct.get(32).getEstimate() + distinct.get(33).getEstimate());
         if (heavy.containsKey(20)) result.put("top_src_ip_bytes", rank(heavy.get(20), topN));
         if (heavy.containsKey(21)) result.put("top_dst_ip_bytes", rank(heavy.get(21), topN));
+        if (heavy.containsKey(22) || heavy.containsKey(25)) {
+            boolean measured = heavy.containsKey(25);
+            require(!measured || !heavy.containsKey(22), "mixed HTTP byte definitions");
+            Map<String,Object> hosts = rank(heavy.get(measured ? 25 : 22), topN);
+            hosts.put("attribution", measured ? "http_message_bytes" : "estimated_by_request_count");
+            result.put("top_host_bytes", hosts);
+        }
         if (heavy.containsKey(23)) result.put("top_sni_bytes", rank(heavy.get(23), topN));
+        if (heavy.containsKey(24)) result.put("top_host_requests", rank(heavy.get(24), topN));
         return result;
     }
 }

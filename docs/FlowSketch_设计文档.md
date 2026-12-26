@@ -51,6 +51,8 @@ flowchart TB
 
 SSL 和 QUIC 协议插件在 ClientHello 时分别调用 FlowSketch 的[两个协议入口](../flowsketch_cpp/bin/flowsketch.inf)。[SNI 采集代码](../flowsketch_cpp/src/flowsketch_sni.cpp)把每条流的首个有效域名规范化后写入 `FLOWSKETCH_SNI`，在最终 CLOSE 时取回并复制到 `fs_record_t::sni`。未取得 SNI 的流仍参与已有统计。
 
+HTTP 协议插件按请求回调 [HTTP_HOST](../flowsketch_cpp/src/flowsketch_http.cpp)。同一 TCP 流的多个请求可以访问不同域名。每个有效请求为对应域名增加一次计数，[按方向结算 HTTP 消息字节](#http-host-去重和排名)，最终 CLOSE 时将整张表移入 `fs_record_t::hosts`。HTTP 与 SNI 分别保存和统计。
+
 下文以 **2026-12-22 UTC 的一条示例 TCP 流**贯穿策略匹配、窗口累计和报表计算。节点 A 观测到客户端 `192.168.107.212:52000` 访问 `203.0.113.10:443`。示例计数用于说明计算过程，实测结果见[验证与容量](验证与容量.md)和[联调记录](../flink/README.md)。
 
 | 时间 | 事件 | 本次处理 |
@@ -67,7 +69,7 @@ SSL 和 QUIC 协议插件在 ClientHello 时分别调用 FlowSketch 的[两个�
 
 ### 3.1 配置接口
 
-[采集端](../flowsketch_cpp/README.md)在 Sapp 运行目录的 `flowsketch_conf/` 读取配置。主配置文件 [flowsketch.conf](../flowsketch_cpp/bin/flowsketch.conf) 定义时钟、窗口、输出通道、版本和系统指标。策略配置文件 [policies.json](../flowsketch_cpp/bin/policies.json) 中的 `policies` 定义统计内容，`filters` 定义匹配范围。两者以策略 ID 关联。下面保留工程示例的三条策略和四条条件，仅选用 FlowMetric 范围内的指标。
+[采集端](../flowsketch_cpp/README.md)在 Sapp 运行目录的 `flowsketch_conf/` 读取配置。主配置文件 [flowsketch.conf](../flowsketch_cpp/bin/flowsketch.conf) 定义时钟、窗口、输出通道、版本和系统指标。策略配置文件 [policies.json](../flowsketch_cpp/bin/policies.json) 中的 `policies` 定义统计内容，`filters` 定义匹配范围。两者以策略 ID 关联。下面保留工程示例的三条策略和四条条件，其中 1001 同时启用 Host 流量排名和扩展的请求次数排名。
 
 ```json
 {
@@ -76,7 +78,8 @@ SSL 和 QUIC 协议插件在 ClientHello 时分别调用 FlowSketch 的[两个�
       "id": 1001,
       "metrics": ["totals", "top_src_ip_bytes", "network_protocol_packets",
                   "l7_protocol_bytes", "l7_protocol_packets", "distinct_src_ip_v4",
-                  "distinct_domain_tls", "top_sni_bytes"],
+                  "distinct_domain_tls", "top_sni_bytes", "distinct_domain_http",
+                  "top_host_bytes", "top_host_requests"],
       "top_n": 1
     },
     {
@@ -211,6 +214,7 @@ for (size_t i = 0; i < matched->size(); ++i)
 | IP 去重 | 每方向、每地址族一份 HLL 摘要 | 同规格摘要求并集后估算，重复地址只影响一次 |
 | IP 流量排名 | 按双向字节加权的 Frequent Items 候选表 | 合并候选表后取前 N，输出估值和上下界 |
 | TLS 与 QUIC 域名 | 规范化的 SNI 写入域名 HLL 和按双向字节加权的候选表 | 跨协议、线程和节点合并，再估算域名数和排名 |
+| HTTP 域名 | 全部有效 Host 写入 HTTP 专用 HLL，有效请求次数和重组后的 HTTP 消息字节分别写入两张候选表 | 合并 HLL 与候选表，再估算域名数和排名 |
 | 连接持续时间分布 | H1 直方图，65 个桶 | 相同桶累加流数，分位数以区间表示 |
 
 例如三个节点各有一个仅在本节点出现的 IP，分别传输 100 B。另一个 IP 在每个节点传输 60 B，单节点都排第二，跨节点合计 180 B 后排第一。只上报各节点第一名会丢失该候选项，因此节点上报可合并的候选表。候选表容量有限，排名接近时需结合误差范围和 `boundary_certain` 判断。
@@ -219,10 +223,11 @@ for (size_t i = 0; i < matched->size(); ++i)
 
 | 实现进度 | 指标范围 | 使用方式 |
 |---|---|---|
-| 已有对应输出 25 项 | [总量和方向](#总量和方向) 5 项、[均值和速率](#均值和速率) 5 项、[协议分布和去重](#协议分布和去重) 10 项、[流量排名和连接持续时间分布](#流量排名和连接持续时间分布) 3 项、[SNI 去重和排名](#sni-去重和排名) 2 项 | 可在系统配置和策略配置中启用 |
-| [待实现 3 项](#待实现指标) | [域名去重和排名](#域名去重和排名) 3 项 | 已有设计编号，尚未注册，当前不能配置或发送 |
+| 已有对应输出 27 项 | [总量和方向](#总量和方向) 5 项、[均值和速率](#均值和速率) 5 项、[协议分布和去重](#协议分布和去重) 10 项、[流量排名和连接持续时间分布](#流量排名和连接持续时间分布) 3 项、[SNI 去重和排名](#sni-去重和排名) 2 项、[HTTP Host 去重和排名](#http-host-去重和排名) 2 项 | 可在系统配置和策略配置中启用 |
+| 扩展输出 1 项 | [HTTP Host 请求次数排名](#http-host-去重和排名) | 可单独配置 |
+| [待实现 1 项](#待实现指标) | DNS 查询名去重 | 已有设计编号，尚未注册，当前不能配置或发送 |
 
-以下各表的第一列使用 FlowMetric 的“流指标”表中的指标名。本地报表字段名不同时，在表中标出对应字段。传输列的数字表示 V1 状态编号，同一个编号可供多个指标使用。线程之间、节点之间、五分钟内各分钟之间都按同一规则合并。
+除扩展指标外，以下各表的第一列使用 FlowMetric 的“流指标”表中的指标名。本地报表字段名不同时，在表中标出对应字段。传输列的数字表示 V1 状态编号，同一个编号可供多个指标使用。线程之间、节点之间、五分钟内各分钟之间都按同一规则合并。
 
 计数及直方图使用无符号 64 位整数数组，协议使用分组表，端口使用位图。IP 去重和排名分别使用 DataSketches 的 HLL_4（lgK=12）和 Frequent Items（lg=12）序列化数据。采集端先在线程内累计，再合并各线程的统计状态，最后生成本地报表。
 
@@ -290,18 +295,24 @@ L7 字节数和包数共用一张按原始协议 ID 分组的表，可单独启�
 
 V1 只在两条 Entry 之间分帧。SNI 表最多保留 768 个候选，按每个域名 253 字节计，序列化草图最大为 `32 + 768 × (253 + 12) = 203,552` 字节，留有帧头空间。启用排名会在本地报表和 V1 候选表中包含规范化域名。如果只需要去重数，可单独启用 `distinct_domain_tls`。
 
-### 待实现指标
+### HTTP Host 去重和排名
 
-以下 3 项均来自 FlowMetric 的“流指标”表，适用于系统行和命中策略行。HTTP Host 和 DNS 查询名仍待接入。表中的设计编号尚未注册到 V1 状态表，中心校验模块会拒绝这些状态。
-
-#### 域名去重和排名
-
-本设计建议每条流分别取首个有效 HTTP Host 和 DNS 查询名，与已接入的 SNI 分开统计。HTTP Host 去掉合法端口，域名去末尾根点、统一为小写 ASCII，国际化域名使用 A-label。空值、非法名称和 IP 字面量不写入域名摘要。
+从 revision 6 起对明文 HTTP 请求使用逐字段回调。单个请求只取第一个有效 Host，连接复用时继续接受后续请求。去掉两侧空白、有效端口和末尾根点，ASCII 转小写，国际化域名使用 A-label。空值、非法名称和 IP 字面量不计入域名统计。没有有效 Host 的流照常计入流数、包数和字节数。
 
 | 指标 | 采集端按结束流更新 | 设计编号与载荷 | 中心合并和单位 |
 |---|---|---|---|
 | 独立 HTTP 域名数 `distinct_domain_http` | 规范化 HTTP Host 后写入独立 HLL | 34 · HLL_4，lgK=12 | 同来源 HLL 求并集后估算，个 |
-| 独立 DNS 查询名数 `distinct_domain_dns` | 规范化 DNS 查询名后写入独立 HLL | 36 · HLL_4，lgK=12 | 同来源 HLL 求并集后估算，个 |
-| HTTP Host 流量排名 `top_host_bytes` | 以 Host 为键，权重为整条流的双向字节 | 22 · FI_UTF8 加权候选表 | 合并同规格候选表后按估计字节降序取前 N，给出上下界，B |
+| HTTP Host 流量排名 `top_host_bytes` | 以 Host 为键，累加能归属的请求和响应消息字节 | 25 · FI_UTF8，lg=10 | 合并同规格候选表后按估计字节降序取前 N，给出上下界，B |
+| HTTP Host 请求次数排名 `top_host_requests`（扩展） | 每个 Host 以该流的有效请求次数为权重 | 24 · FI_UTF8，lg=10 | 按估计请求数降序取前 N，给出上下界，次 |
 
-例如一条 900 B 的复用连接先后出现 `A.example:80` 和 `b.example`。按首个有效值规则，HTTP 去重只写入 `a.example`，排名也只给它计 900 B。这样每条连接只贡献一次权重。
+revision 7 新增请求次数排名，可单独开启 `enable_top_host_requests`。两个榜单分别合并候选表，权重相同时按域名升序排列。请求次数直接取自 [Host 回调](../flowsketch_cpp/src/flowsketch_http.cpp)，每个请求最多贡献 1 次。一个请求头里重复出现 Host，只取首个有效值。同一连接后续请求可继续贡献次数。
+
+revision 8 的 `top_host_bytes` 在[采集端](../flowsketch_cpp/src/flowsketch_http.cpp)使用 `C2S_data_byte` 和 `S2C_data_byte`。在每个方向上，起始行位置等于该方向累计重组字节减去当前块长，再加起始行在块内的偏移。相邻起点之差就是前一条消息的长度，最后一条用 TCP CLOSE 时的累计重组字节结算。100 Continue 和最终响应共用同一事务。状态行或请求行横跨分段时，先核对当前块与起始行尾部或上一块暂存的完整状态行。无法确认的边界不做比例分配。
+
+例如同一条连接依次访问 A、B、A。请求方向起点分别为 0、106、141，终点为 176。响应方向起点分别为 0、39、199，终点为 238。因此 A 计 219 B，B 计 195 B。两个方向都包含起始行、HTTP 头、正文和分块编码开销，按 CLOSE 所在窗口入账。整流 `bytes` 继续使用双向 `*_all_byte_raw`，本例为 900 B，包含握手、ACK 和各层包头。
+
+报表标注 `attribution=http_message_bytes`。V1 使用状态 25，旧状态 22 的按次数估算值只用于读取历史报表，禁止合并两种口径。FI 上下界只反映候选表误差。丢包、无法识别消息边界或中途开始采集仍可能使统计不完整。缺失 Host 的消息也会划分边界，避免把它们计给相邻的域名。桥上的空间随同一条连接中不同的有效域名数增长。
+
+### 待实现指标
+
+DNS 查询名仍待接入。计划将规范化的查询名写入独立的 HLL_4（lgK=12），合并后估算 `distinct_domain_dns`。设计编号 36 尚未注册到 V1 状态表。

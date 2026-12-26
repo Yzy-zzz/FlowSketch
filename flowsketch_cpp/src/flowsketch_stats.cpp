@@ -188,8 +188,19 @@ static void fs_stat_update(fs_stat_t *stat, const fs_spec_t *spec, const fs_reco
         if (metrics & FS_TLS_DOMAINS)
             fs_hll_add(stat->tls_domains, record->sni.data(), record->sni.size());
         if (metrics & FS_TOP_SNI)
-            fs_top_add(stat->sni_bytes, record->sni, bytes, FS_SNI_LG_SIZE);
+            fs_top_add(stat->sni_bytes, record->sni, bytes, FS_DOMAIN_LG_SIZE);
     }
+
+    if (metrics & FS_HTTP_METRICS)
+        for (const auto &host : record->hosts)
+        {
+            if (metrics & FS_HTTP_DOMAINS)
+                fs_hll_add(stat->http_domains, host.first.data(), host.first.size());
+            if (metrics & FS_TOP_HOST)
+                fs_top_add(stat->host_bytes, host.first, host.second.bytes, FS_DOMAIN_LG_SIZE);
+            if (metrics & FS_TOP_HOST_REQUESTS)
+                fs_top_add(stat->host_requests, host.first, host.second.requests, FS_DOMAIN_LG_SIZE);
+        }
 
     const unsigned needs_address = FS_NETWORK_BYTES | FS_NETWORK_PACKETS | FS_TOP_SRC | FS_TOP_DST |
                                    FS_SRC_PORTS | FS_DST_PORTS | FS_SRC_IPS | FS_DST_IPS |
@@ -292,8 +303,11 @@ static void fs_stat_merge(fs_stat_t *dst, const fs_stat_t *src, unsigned lg_size
     fs_hist_merge(dst->flow_packets, src->flow_packets.get(), ok);
     fs_top_merge(dst->sources, src->sources.get(), lg_size);
     fs_top_merge(dst->destinations, src->destinations.get(), lg_size);
-    fs_top_merge(dst->sni_bytes, src->sni_bytes.get(), FS_SNI_LG_SIZE);
+    fs_top_merge(dst->sni_bytes, src->sni_bytes.get(), FS_DOMAIN_LG_SIZE);
     fs_hll_merge(dst->tls_domains, src->tls_domains.get());
+    fs_top_merge(dst->host_bytes, src->host_bytes.get(), FS_DOMAIN_LG_SIZE);
+    fs_top_merge(dst->host_requests, src->host_requests.get(), FS_DOMAIN_LG_SIZE);
+    fs_hll_merge(dst->http_domains, src->http_domains.get());
     fs_hll_merge(dst->src4, src->src4.get());
     fs_hll_merge(dst->src6, src->src6.get());
     fs_hll_merge(dst->dst4, src->dst4.get());

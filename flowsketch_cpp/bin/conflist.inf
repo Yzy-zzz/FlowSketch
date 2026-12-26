@@ -2,6 +2,7 @@
 ./plug/platform/app_proto_identify/app_proto_identify.inf
 
 [protocol]
+./plug/protocol/http/http.inf
 ./plug/protocol/ssl/ssl.inf
 ./plug/protocol/quic/quic.inf
 

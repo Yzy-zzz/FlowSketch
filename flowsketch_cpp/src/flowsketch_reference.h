@@ -12,7 +12,7 @@ struct fs_reference_t
     struct Counts {
         fs_flow_reference_t flow;
         uint64_t flows = 0, bytes = 0, tls = 0, quic = 0;
-        std::map<std::string, uint64_t> domains;
+        std::map<std::string, uint64_t> domains, hosts, host_requests;
     };
     std::map<unsigned, Counts> policies;  // 外部策略 ID，系统为 0
 
@@ -27,6 +27,13 @@ struct fs_reference_t
             ++c.flows;
             uint64_t bytes = r.c2s_bytes + r.s2c_bytes;
             c.bytes += bytes;
+            if (spec.metrics & FS_HTTP_METRICS)
+                for (const auto &host : r.hosts) {
+                    if (spec.metrics & (FS_HTTP_DOMAINS | FS_TOP_HOST))
+                        c.hosts[host.first] += host.second.bytes;
+                    if (spec.metrics & FS_TOP_HOST_REQUESTS)
+                        c.host_requests[host.first] += host.second.requests;
+                }
             if (r.sni.empty() || !(spec.metrics & (FS_TLS_DOMAINS | FS_TOP_SNI))) continue;
             if (r.transport == 6) ++c.tls;
             else ++c.quic;
@@ -46,12 +53,14 @@ struct fs_reference_t
             dst.tls += src.tls;
             dst.quic += src.quic;
             for (const auto &item : src.domains) dst.domains[item.first] += item.second;
+            for (const auto &item : src.hosts) dst.hosts[item.first] += item.second;
+            for (const auto &item : src.host_requests) dst.host_requests[item.first] += item.second;
         }
     }
 
     template<class Top>
     static void ranking(std::ostream &out, const Top *top, unsigned limit,
-                        const fs_flow_reference_t::Weights &weights)
+                        const fs_flow_reference_t::Weights &weights, const char *field = "exact_bytes")
     {
         std::vector<const Item *> sorted;
         for (const auto &item : weights)
@@ -68,7 +77,7 @@ struct fs_reference_t
             for (size_t i=0; i<rows.size() && i<limit; ++i) {
                 const auto &key = fs_top_text(rows[i].get_item());
                 if (i) out << ',';
-                out << "{\"exact_bytes\":" << weights.at(key)
+                out << "{\"" << field << "\":" << weights.at(key)
                     << ",\"rank_in_exact_top\":" << ranks[key] << '}';
             }
         }
@@ -89,6 +98,18 @@ struct fs_reference_t
                 ranking(out, state.sni_bytes.get(), spec.top, c.domains);
             else out << "\"top_count\":0,\"reported\":[]";
             c.flow.write(out, spec.metrics);
+            if (spec.metrics & FS_HTTP_DOMAINS)
+                out << ",\"distinct_domain_http\":" << c.hosts.size();
+            if (spec.metrics & FS_TOP_HOST) {
+                out << ",\"top_host_bytes\":{";
+                ranking(out, state.host_bytes.get(), spec.top, c.hosts);
+                out << '}';
+            }
+            if (spec.metrics & FS_TOP_HOST_REQUESTS) {
+                out << ",\"top_host_requests\":{";
+                ranking(out, state.host_requests.get(), spec.top, c.host_requests, "exact_requests");
+                out << '}';
+            }
             if (spec.metrics & FS_TOP_SRC) {
                 out << ",\"top_src_ip_bytes\":{";
                 ranking(out, state.sources.get(), spec.top, c.flow.src);

@@ -19,7 +19,13 @@
 ```
 
 - `target/flowsketch-flink-0.1.0.jar` 的入口为 [flowsketch.metrics.MetricsJob](src/main/java/flowsketch/metrics/MetricsJob.java)。
-- `target/flowsketch-test.jar` 包含 18 份合成 WAL 和测试工具。[fixture.cpp](../flowsketch_cpp/wire/fixture.cpp) 生成 9 份三节点样本、1 份质量标志样本、3 份 SNI 样本和 2 份 L7 样本。另 3 份来自 [Sapp 双线程同域名回放](../flowsketch_cpp/tests/smoke.py)的 revision 3、4 和 5。单测使用本地资源，无需连接 Kafka。
+- `target/flowsketch-test.jar` 包含 21 份合成 WAL 和测试工具。[fixture.cpp](../flowsketch_cpp/wire/fixture.cpp) 生成 9 份三节点样本、1 份质量标志样本、3 份 SNI 样本和 2 份 L7 样本。另有 3 份来自 [HTTP 合成回放](../flowsketch_cpp/tests/http_smoke.py)的 revision 6、7 和 8，其余 3 份来自 [Sapp 双线程同域名回放](../flowsketch_cpp/tests/smoke.py)的 revision 3、4 和 5。单测使用本地资源，无需连接 Kafka。
+
+配置 revision 8 将 `top_host_bytes` 改为按 HTTP 请求和响应的重组字节排名（状态 25），输出 `attribution=http_message_bytes`。保留状态 22 读取历史报表，同一策略同一窗口内禁止混合两种口径。先升级读取端，再统一切换采集端配置版本和 HTTP 订阅。
+
+配置 revision 7 新增 `top_host_requests`（状态 24）。每个有效请求贡献 1 次。Flink 独立合并请求数和字节数两张候选表，分别按估计值降序排列，值相同时按域名升序排列。请求榜的 `estimate`、`lower`、`upper` 和 `max_error` 单位都是次。旧版本未发送状态 24 时省略请求榜。
+
+配置 revision 6 新增 `distinct_domain_http`（状态 34）和 `top_host_bytes`（状态 22）。每条 TCP 流上的有效 Host 全部进入独立的 HLL。采集端按各 Host 的有效请求次数分摊双向字节，Flink 合并 1,024 槽的候选表后排名。`attribution=estimated_by_request_count` 表示字节数为分摊估计。FI 上下界仅描述候选表误差。测试使用两线程合成 WAL 验证一分钟结果，再将同一组数据分别放到五个分钟窗验证去重和排名。
 
 配置 revision 5 新增 `l7_protocol_packets`（状态 12），沿用 revision 4 的 `l7_protocol_bytes`（状态 11）。先升级消费端，再开启采集。两个状态分别按 0 至 65535 的原始协议 ID 求和，各自只传一个双向计数。Flink 合并 1 分钟和 5 分钟窗口时保留两个字段，独立于网络协议分组（状态 10）。0 组包含未取得标签的流。启用但无匹配计数时输出 `{}`，未启用则省略字段。旧版只有字节数的样本不会产生包数分组。
 

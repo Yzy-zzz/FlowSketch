@@ -48,8 +48,8 @@ sed -i -E '/\[profiling.log.remote\]/,/\[profiling.log.remote.field_stat2\]/s/en
 prepare_flowsketch_plugins
 python -B "$SRC/scripts/compile_plan.py"
 test ! -e plug/platform/flowsketch
-nm -D plug/business/flowsketch/flowsketch.so | grep -E " T FLOWSKETCH_(INIT|DESTROY|TCP_ENTRY|UDP_ENTRY|SSL_ENTRY|QUIC_ENTRY)$" >exports.txt
-test "$(wc -l <exports.txt)" -eq 6
+nm -D plug/business/flowsketch/flowsketch.so | grep -E " T FLOWSKETCH_(INIT|DESTROY|TCP_ENTRY|UDP_ENTRY|SSL_ENTRY|QUIC_ENTRY|HTTP_ENTRY)$" >exports.txt
+test "$(wc -l <exports.txt)" -eq 7
 function replay_capture() {
     local workers="$1" capture="$2" tag="$3"
     echo "Replay $tag"
@@ -72,6 +72,9 @@ function replay_capture() {
     test "$(grep -Fc 'plug/platform/app_proto_identify/app_proto_identify.so init succ' log/plugin.plain.log)" = 1
     grep -Fq 'FS L7 project=L7_PROTOCOL_LABEL id=' log/flowsketch.log
     grep -Fq 'plug/protocol/ssl/ssl.so init succ' log/plugin.plain.log
+    grep -Fq 'plug/protocol/http/http.so init succ' log/plugin.plain.log
+    grep -Fq 'plug/business/flowsketch/flowsketch.inf load HTTP entry succ' log/plugin.plain.log
+    test "$(grep -c 'FS http worker=.* store_errors=0' log/flowsketch.log)" = "$workers"
     grep -Fq 'plug/protocol/quic/quic.so init succ' log/plugin.plain.log
     grep -Fq 'FS SNI bridge=FLOWSKETCH_SNI id=' log/flowsketch.log
     test "$(grep -c 'FS sni worker=.* store_errors=0' log/flowsketch.log)" = "$workers"
@@ -106,6 +109,33 @@ if [[ ${1:-} == --smoke ]]; then
         mv log/flowsketch.wire.* log/shared-sni/
     )
     (cd "$SRC" && PYTHONPATH=wire python -B -c 'from check import check; check("sapp_run/log/shared-sni", "2")')
+    python -B "$SRC/tests/http_smoke.py" generate
+    (
+        cp flowsketch_conf/flowsketch.conf log/pre-http.conf
+        trap 'cp log/pre-http.conf flowsketch_conf/flowsketch.conf' EXIT
+        sed -i 's/^enable_accuracy = 0$/enable_accuracy = 1/' flowsketch_conf/flowsketch.conf
+        for tag in http-aba http-mixed; do
+            replay_capture 1 "$tag.pcap" "$tag-1"
+            cp log/flowsketch.jsonl.reference.jsonl "log/$tag-1/"
+            python -B "$SRC/tests/http_smoke.py" check "$tag" accuracy
+        done
+        # Check every Host in the original GDB corpus, including the pipeline and retransmission cases.
+        python -B "$SRC/tests/http_boundaries.py" generate
+        sed -i 's/^top_n = 10$/top_n = 100/' flowsketch_conf/flowsketch.conf
+        for workers in 1 2; do
+            replay_capture "$workers" http-boundaries.pcap "http-boundaries-$workers"
+            python -B "$SRC/tests/http_boundaries.py" check
+        done
+        cmp log/http-boundaries-{1,2}/flowsketch.jsonl
+        cp log/pre-http.conf flowsketch_conf/flowsketch.conf
+        python -B "$SRC/wire/outputs.py" 1 0 1
+        export FLOWSKETCH_WIRE_OBS=lab-1 FLOWSKETCH_WIRE_NODE=sapp-2
+        replay_capture 2 http-mixed.pcap http-mixed-2
+        python -B "$SRC/tests/http_smoke.py" check http-mixed
+        cmp log/http-mixed-{1,2}/flowsketch.jsonl
+        mv log/flowsketch.wire.* log/http-mixed-2/
+    )
+    (cd "$SRC" && PYTHONPATH=wire python -B -c 'from check import check; check("sapp_run/log/http-mixed-2", "2")')
     exit 0
 fi
 
@@ -167,10 +197,7 @@ for tag in wiki-zh tcp-repeat tcp-swap; do
 done
 unset FLOWSKETCH_PROBE_TCP
 
-# The L7 producer is already present. Add only HTTP for the historical mixed captures.
-cp -R "$R/plug/protocol/http" plug/protocol/
-test -z "$(find plug -type l -print -quit)"
-sed -i '/^\[protocol\]$/a ./plug/protocol/http/http.inf' plug/conflist.inf
+# HTTP is already loaded for all replays.
 cp "$R/http.pcap" "$R/pcap/http_base_ipv6.pcap" "$R/merged_all.pcap" .
 python -B "$SRC/tests/mixed.py"
 status=0

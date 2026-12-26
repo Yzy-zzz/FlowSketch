@@ -147,6 +147,102 @@ public class MetricsTest {
         }
     }
 
+    @Test public void sappHttpKeepAliveAcrossWorkersAndMinutes() throws Exception {
+        checkSappHttp(6);
+    }
+
+    @Test public void sappHttpRequestAndByteLeadersDiffer() throws Exception {
+        checkSappHttp(7);
+    }
+
+    @Test public void measuredHttpBytesAcrossWorkersAndMinutes() throws Exception {
+        checkSappHttp(8);
+    }
+
+    @Test public void rejectMixedHttpWeights() throws Exception {
+        PlanTotals plan = new PlanTotals();
+        for (int revision : new int[]{7,8}) {
+            List<byte[]> batch = Samples.readWal(getClass().getResourceAsStream(
+                    "/samples/sapp-2-http-rev" + revision + "-1727671020000.wal"), "sapp-2", 1727671020000L);
+            for (byte[] raw : batch)
+                for (Entry e : Contract.parse(raw).getData().getEntriesList())
+                    if (e.getPlanId() == 0 && (e.getStateId() == 22 || e.getStateId() == 25))
+                        plan.update(e);
+        }
+        try {
+            plan.finish(0, 8, 60, false, 10);
+            fail("mixed HTTP byte definitions");
+        } catch (IllegalArgumentException expected) {
+            assertEquals("mixed HTTP byte definitions", expected.getMessage());
+        }
+    }
+
+    private void checkSappHttp(int revision) throws Exception {
+        boolean requests = revision >= 7;
+        boolean measured = revision == 8;
+        long timestamp = 1727671020000L;
+        List<byte[]> batch = Samples.readWal(getClass().getResourceAsStream(
+                "/samples/sapp-2-http-rev" + revision + "-1727671020000.wal"), "sapp-2", timestamp);
+        for (int width : new int[]{1,5}) {
+            WindowTotals w = new WindowTotals("lab-1", revision, 0, width, Collections.singleton("sapp-2"));
+            for (int i = 0; i < width; ++i) for (byte[] raw : batch) {
+                Frame frame = Contract.parse(raw);
+                w.accept(frame.toBuilder().setPaneStartMs(i * 60000L)
+                        .setSequence(frame.getSequence() + i * batch.size()).build());
+            }
+            Map<String,Object> out = w.finish(10);
+            assertEquals(64, out.get("flags"));
+            assertEquals(Collections.emptyList(), out.get("missing_node_panes"));
+            assertEquals((requests ? 6L : 5L) * width, system(out).get("flows"));
+            assertEquals((requests ? 3975L : 2727L) * width, system(out).get("bytes"));
+            assertEquals(4.0, (double)system(out).get("distinct_domain_http"), 0.01);
+            assertEquals(0.0, (double)system(out).get("distinct_domain_tls"), 0.01);
+            Map<?,?> rank = (Map<?,?>)system(out).get("top_host_bytes");
+            assertEquals(measured ? "http_message_bytes" : "estimated_by_request_count", rank.get("attribution"));
+            Map<String,Long> weights = new TreeMap<>();
+            for (Map<String,Object> item : (List<Map<String,Object>>)rank.get("items"))
+                weights.put((String)item.get("key"), (Long)item.get("estimate"));
+            Map<String,Long> expected = new TreeMap<>();
+            expected.put("a.example", (measured ? 320L : 917L) * width);
+            expected.put("b.example", (measured ? 1173L : requests ? 1548L : 300L) * width);
+            expected.put("c.example", (measured ? 100L : 316L) * width);
+            expected.put("tunnel.example", (measured ? 65L : 281L) * width);
+            assertEquals(expected, weights);
+            List<Map<String,Object>> plans = (List<Map<String,Object>>)out.get("plans");
+            assertEquals(2.0, (double)plans.get(1).get("distinct_domain_http"), 0.01);
+            assertEquals(900L * width, plans.get(1).get("bytes"));
+            if (measured) {
+                Map<?,?> byBytes = (Map<?,?>)plans.get(1).get("top_host_bytes");
+                List<Map<String,Object>> items = (List<Map<String,Object>>)byBytes.get("items");
+                assertEquals(219L * width, items.get(0).get("estimate"));
+                assertEquals(195L * width, items.get(1).get("estimate"));
+            }
+            assertFalse(plans.get(2).containsKey("top_host_bytes"));
+            assertFalse(plans.get(2).containsKey("distinct_domain_http"));
+            assertFalse(plans.get(2).containsKey("top_host_requests"));
+            if (!requests) {
+                assertFalse(system(out).containsKey("top_host_requests"));
+                continue;
+            }
+            assertEquals("b.example", ((List<Map<String,Object>>)rank.get("items")).get(0).get("key"));
+            Map<?,?> byRequests = (Map<?,?>)system(out).get("top_host_requests");
+            assertFalse(byRequests.containsKey("attribution"));
+            List<Map<String,Object>> items = (List<Map<String,Object>>)byRequests.get("items");
+            String[] hosts = {"a.example", "b.example", "c.example", "tunnel.example"};
+            long[] counts = {3, 2, 1, 1};
+            assertEquals(hosts.length, items.size());
+            for (int i = 0; i < hosts.length; ++i) {
+                assertEquals(hosts[i], items.get(i).get("key"));
+                for (String field : Arrays.asList("estimate", "lower", "upper"))
+                    assertEquals(counts[i] * width, items.get(i).get(field));
+            }
+            Map<?,?> policy = (Map<?,?>)plans.get(1).get("top_host_requests");
+            List<Map<String,Object>> policyItems = (List<Map<String,Object>>)policy.get("items");
+            assertEquals(2L * width, policyItems.get(0).get("estimate"));
+            assertEquals(1L * width, policyItems.get(1).get("estimate"));
+        }
+    }
+
     @Test public void sappL7FromTwoWorkers() throws Exception {
         checkSappL7(4);
         checkSappL7(5);

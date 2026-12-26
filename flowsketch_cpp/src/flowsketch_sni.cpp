@@ -22,12 +22,10 @@ int fs_sni_init()
 }
 
 // 253 字节的 ASCII 域名可另带一个末尾根点。过长或无终止符时丢弃，不能截断成另一个域名。
-static const size_t max_name = 253;
-static size_t fs_normalize_sni(const char *raw, char *name)
+size_t fs_normalize_domain(const char *raw, size_t len, char *name)
 {
-    size_t len = strnlen(raw, max_name + 2);
     if (len && raw[len - 1] == '.') --len;
-    if (!len || len > max_name) return 0;
+    if (!len || len > FS_MAX_DOMAIN) return 0;
     size_t label = 0;
     for (size_t i = 0; i < len; ++i)
     {
@@ -62,7 +60,7 @@ bool fs_sni_capture(int bridge_id, const streaminfo *stream, const stSessionInfo
         if (session->prot_flag != SSL_CLIENT_HELLO) return true;
         const auto *ssl = static_cast<const ssl_stream *>(session->app_info);
         if (!ssl->stClientHello) return true;
-        static_assert(sizeof(ssl->stClientHello->server_name) >= max_name + 2, "short SNI buffer");
+        static_assert(sizeof(ssl->stClientHello->server_name) >= FS_MAX_DOMAIN + 2, "short SNI buffer");
         raw = reinterpret_cast<const char *>(ssl->stClientHello->server_name);
     }
     else
@@ -75,8 +73,8 @@ bool fs_sni_capture(int bridge_id, const streaminfo *stream, const stSessionInfo
 
     // put 不会释放被覆盖的指针。每条流只保存首个有效值，协议插件可在回调后释放原字段。
     if (stream_bridge_async_data_get(stream, bridge_id)) return true;
-    char name[max_name + 1];
-    size_t len = fs_normalize_sni(raw, name);
+    char name[FS_MAX_DOMAIN + 1];
+    size_t len = fs_normalize_domain(raw, strnlen(raw, FS_MAX_DOMAIN + 2), name);
     if (!len) return true;
     void *copy = std::malloc(len + 1);
     if (!copy) return false;

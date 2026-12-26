@@ -75,13 +75,16 @@ function prepare_flowsketch_plugins() {
     test "$(realpath -e "$base/tsgconf/tsg_l7_protocol.conf")" = "$base/tsgconf/tsg_l7_protocol.conf"
     cp -R "$base/plug/platform/app_proto_identify" plug/platform/
     cp "$base/tsgconf/tsg_l7_protocol.conf" tsgconf/
-    for protocol in ssl quic; do
+    for protocol in http ssl quic; do
+        test "$(realpath -e "$base/plug/protocol/$protocol")" = "$base/plug/protocol/$protocol"
         test -z "$(find "$base/plug/protocol/$protocol" -type l -print -quit)"
         cp -R "$base/plug/protocol/$protocol" plug/protocol/
     done
     cp "$SRC/bin/conflist.inf" plug/conflist.inf
     # Keep the parser's periodic statistics disabled in the isolated copy.
     sed -i 's/^stat_cycle=.*/stat_cycle=0/' conf/ssl/ssl_main.conf
+    sed -i -E 's/^stat_cycle=.*/stat_cycle=0/;s/^callback_mode=.*/callback_mode=0/' conf/http/http_main.conf
+    grep -qx 'callback_mode=0' conf/http/http_main.conf
     # The bundled QUIC parser misses UDP/443 with the image's 0-65535 setting.
     # Only adjust that exact default in the replay copy for the test Initial.
     if [[ -f conf/quic/main.conf ]]; then

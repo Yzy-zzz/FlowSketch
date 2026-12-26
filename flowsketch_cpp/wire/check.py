@@ -155,12 +155,24 @@ def check(path, workers=None):
                 assert rows[ts][p]['window_flags']==seal['flags']
                 for k,name in enumerate(('duration_hist','bytes_per_flow_hist','packets_per_flow_hist'),50):
                     assert ((p,k) in seen)==(name in rows[ts][p])
-                for k,name in [(23,'top_sni_bytes'),(35,'distinct_domain_tls')]:
+                assert sum((p,k) in seen for k in (22,25)) == int('top_host_bytes' in rows[ts][p])
+                if 'top_host_bytes' in rows[ts][p]:
+                    kind = rows[ts][p]['top_host_bytes']['attribution']
+                    assert (p,25 if kind == 'http_message_bytes' else 22) in seen
+                for k,name in [(24,'top_host_requests'),(34,'distinct_domain_http'),
+                               (23,'top_sni_bytes'),(35,'distinct_domain_tls')]:
                     assert ((p,k) in seen)==(name in rows[ts][p])
             if 'pair-' in path or path.endswith('/shared-sni'):
                 expected = set(registry)
                 for k,name in l7_names.items():
                     if name not in rows[ts][0]: expected.remove(k)
+                expected.discard(22)
+                if 'top_host_bytes' not in rows[ts][0]: expected.discard(25)
+                elif rows[ts][0]['top_host_bytes']['attribution'] != 'http_message_bytes':
+                    expected.remove(25)
+                    expected.add(22)
+                if 'top_host_requests' not in rows[ts][0]: expected.remove(24)
+                if 'distinct_domain_http' not in rows[ts][0]: expected.remove(34)
                 if 'top_sni_bytes' not in rows[ts][0]: expected.remove(23)
                 if 'distinct_domain_tls' not in rows[ts][0]: expected.remove(35)
                 assert set(k for p,k in seen if p==0)==expected

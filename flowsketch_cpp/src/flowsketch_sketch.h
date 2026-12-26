@@ -46,14 +46,14 @@ typedef datasketches::frequent_items_sketch<std::string> fs_top_t;
 typedef datasketches::hll_sketch fs_hll_t;
 
 // V1 不能拆分单条 Entry。768 个最长 253 字节的域名连同权重、长度仍小于 256 KiB。
-constexpr unsigned FS_SNI_LG_SIZE = 10;
+constexpr unsigned FS_DOMAIN_LG_SIZE = 10;
 
 template<class Top, class Key>
-void fs_top_add(std::unique_ptr<Top> &top, const Key &key, uint64_t bytes, unsigned lg_size)
+void fs_top_add(std::unique_ptr<Top> &top, const Key &key, uint64_t weight, unsigned lg_size)
 {
-    if (!bytes) return;
+    if (!weight) return;
     if (!top) top.reset(new Top(lg_size));
-    top->update(key, bytes);
+    top->update(key, weight);
 }
 
 template<class Top>
@@ -80,7 +80,7 @@ std::vector<typename Top::row> fs_top_rows(const Top &top)
 }
 
 template<class Top>
-void fs_top_write(std::ostream &out, const Top *top, unsigned n);
+void fs_top_write(std::ostream &out, const Top *top, unsigned n, const char *attribution = nullptr);
 
 void fs_hll_add(std::unique_ptr<fs_hll_t> &hll, const fs_address_t *ip);
 void fs_hll_add(std::unique_ptr<fs_hll_t> &hll, const void *key, size_t length);

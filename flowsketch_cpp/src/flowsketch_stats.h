@@ -10,7 +10,7 @@
 #include <vector>
 #include "flowsketch_sketch.h"
 
-// 每个配置开关占一位。totals 输出三项，directions 输出四项，共 32 项。
+// 每个配置开关占一位。totals 输出三项，directions 输出四项，共 35 项。
 enum fs_metric_t
 {
     FS_TOTALS          = 1u << 0,
@@ -39,8 +39,13 @@ enum fs_metric_t
     FS_TLS_DOMAINS     = 1u << 23,
     FS_TOP_SNI         = 1u << 24,
     FS_L7_BYTES        = 1u << 25,
-    FS_L7_PACKETS      = 1u << 26
+    FS_L7_PACKETS      = 1u << 26,
+    FS_HTTP_DOMAINS    = 1u << 27,
+    FS_TOP_HOST        = 1u << 28,
+    FS_TOP_HOST_REQUESTS = 1u << 29
 };
+
+static constexpr unsigned FS_HTTP_METRICS = FS_HTTP_DOMAINS | FS_TOP_HOST | FS_TOP_HOST_REQUESTS;
 
 // 与 flowsketch.seals.jsonl 的 flags 对应。一个窗口可以同时有多种状态。
 enum fs_window_flag_t
@@ -93,6 +98,13 @@ struct fs_address_t
     uint8_t bytes[16] = {};
 };
 
+struct fs_host_t
+{
+    uint64_t requests = 0;
+    uint64_t bytes = 0; // 双向重组载荷中可归属到该 Host 的 HTTP 消息字节
+};
+typedef std::map<std::string, fs_host_t> fs_hosts_t;
+
 struct fs_record_t
 {
     uint64_t c2s_packets = 0;
@@ -108,6 +120,7 @@ struct fs_record_t
     uint16_t sport = 0;
     uint16_t dport = 0;
     std::string sni;           // 首个有效 TLS / QUIC SNI，空串表示未取得
+    fs_hosts_t hosts;          // 每个规范化域名一个条目，重复请求只增加次数
 };
 
 struct fs_histogram_t
@@ -141,8 +154,8 @@ struct fs_stat_t
     std::unique_ptr<fs_protocols_t> protocols;
     std::unique_ptr<fs_l7_groups_t> l7;
     std::unique_ptr<fs_ip_top_t> sources, destinations;
-    std::unique_ptr<fs_top_t> sni_bytes;
-    std::unique_ptr<fs_hll_t> src4, src6, dst4, dst6, tls_domains;
+    std::unique_ptr<fs_top_t> sni_bytes, host_bytes, host_requests;
+    std::unique_ptr<fs_hll_t> src4, src6, dst4, dst6, tls_domains, http_domains;
     std::unique_ptr<fs_ports_t> sports, dports;
     std::unique_ptr<fs_histogram_t> durations, flow_bytes, flow_packets;
 };

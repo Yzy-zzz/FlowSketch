@@ -14,7 +14,7 @@ target_compile_options(config_test PRIVATE -UNDEBUG)
 add_test(NAME config_test COMMAND config_test
     "${PROJECT_SOURCE_DIR}/bin/flowsketch.conf" "${PROJECT_SOURCE_DIR}/bin/policies.json")
 
-add_executable(sni_test sni_test.cpp ../src/flowsketch_sni.cpp)
+add_executable(sni_test sni_test.cpp ../src/flowsketch_sni.cpp ../src/flowsketch_http.cpp)
 target_include_directories(sni_test SYSTEM PRIVATE /opt/MESA/include /opt/MESA/include/MESA)
 target_link_libraries(sni_test PRIVATE flowsketch_stats)
 target_compile_options(sni_test PRIVATE -UNDEBUG)

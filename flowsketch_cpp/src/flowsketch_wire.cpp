@@ -132,7 +132,9 @@ struct Parts {
         // 合计 IP 数需要两个地址族，即使这一分钟只出现了 IPv4。
         if (m & FS_TOP_SRC) append(id,20,top_bytes<12>(s.sources.get()));
         if (m & FS_TOP_DST) append(id,21,top_bytes<12>(s.destinations.get()));
-        if (m & FS_TOP_SNI) append(id,23,top_bytes<FS_SNI_LG_SIZE>(s.sni_bytes.get()));
+        if (m & FS_TOP_SNI) append(id,23,top_bytes<FS_DOMAIN_LG_SIZE>(s.sni_bytes.get()));
+        if (m & FS_TOP_HOST_REQUESTS) append(id,24,top_bytes<FS_DOMAIN_LG_SIZE>(s.host_requests.get()));
+        if (m & FS_TOP_HOST) append(id,25,top_bytes<FS_DOMAIN_LG_SIZE>(s.host_bytes.get()));
         auto hll = [&](unsigned k, const fs_hll_t *value) {
             static const fs_hll_t empty(12, datasketches::HLL_4);
             std::ostringstream os;
@@ -144,6 +146,7 @@ struct Parts {
         if (m & (FS_SRC_IPS|FS_SRC_V6)) hll(31,s.src6.get());
         if (m & (FS_DST_IPS|FS_DST_V4)) hll(32,s.dst4.get());
         if (m & (FS_DST_IPS|FS_DST_V6)) hll(33,s.dst6.get());
+        if (m & FS_HTTP_DOMAINS) hll(34,s.http_domains.get());
         if (m & FS_TLS_DOMAINS) hll(35,s.tls_domains.get());
         static const string no_ports(8192, 0);
         if (m & FS_SRC_PORTS) append(id,40,s.sports ? bitmap(*s.sports) : no_ports);

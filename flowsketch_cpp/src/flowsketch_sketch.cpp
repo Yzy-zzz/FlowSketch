@@ -107,7 +107,7 @@ size_t serde<fs_ip_key_t>::deserialize(const void *ptr, size_t capacity, fs_ip_k
 }
 
 template<class Top>
-void fs_top_write(std::ostream &out, const Top *top, unsigned n)
+void fs_top_write(std::ostream &out, const Top *top, unsigned n, const char *attribution)
 {
     uint64_t error = top ? top->get_maximum_error() : 0;
     bool certain = true;
@@ -129,11 +129,13 @@ void fs_top_write(std::ostream &out, const Top *top, unsigned n)
         uint64_t next = rows.size() > n ? rows[n].get_upper_bound() : error;
         certain = count < n ? error == 0 : rows[n - 1].get_lower_bound() > next;
     }
-    out << "],\"boundary_certain\":" << (certain ? "true" : "false") << '}';
+    out << "],\"boundary_certain\":" << (certain ? "true" : "false");
+    if (attribution) out << ",\"attribution\":\"" << attribution << '"';
+    out << '}';
 }
 
-template void fs_top_write(std::ostream &, const fs_ip_top_t *, unsigned);
-template void fs_top_write(std::ostream &, const fs_top_t *, unsigned);
+template void fs_top_write(std::ostream &, const fs_ip_top_t *, unsigned, const char *);
+template void fs_top_write(std::ostream &, const fs_top_t *, unsigned, const char *);
 
 static const unsigned FS_HLL_LG_K = 12;
 

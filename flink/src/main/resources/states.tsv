@@ -10,11 +10,15 @@
 12 2 l7:first-raw-uint16:missing-zero:packets
 20 5 src:fi:lg12:family-colon-hex:bytes
 21 5 dst:fi:lg12:family-colon-hex:bytes
+22 5 http:valid-host:lower-ascii:no-port-root-dot:request-share-cumulative-nearest-lex:fi:lg10:bytes
 23 5 tls-quic:first-valid-sni:lower-ascii:no-root-dot:fi:lg10:bytes
+24 5 http:first-valid-host-per-request:lower-ascii:no-port-root-dot:fi:lg10:requests
+25 5 http:valid-host:lower-ascii:no-port-root-dot:reassembled-http1-request-response:fi:lg10:bytes
 30 4 src4:hll4:lg12:network-order:seed9001
 31 4 src6:hll4:lg12:network-order:seed9001
 32 4 dst4:hll4:lg12:network-order:seed9001
 33 4 dst6:hll4:lg12:network-order:seed9001
+34 4 http:valid-host:lower-ascii:no-port-root-dot:hll4:lg12:seed9001
 35 4 tls-quic:first-valid-sni:lower-ascii:no-root-dot:hll4:lg12:seed9001
 40 3 sport:65536:lsb0
 41 3 dport:65536:lsb0

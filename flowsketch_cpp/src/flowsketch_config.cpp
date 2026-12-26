@@ -53,10 +53,13 @@ static const fs_metric_name_t g_metrics[] =
     {"bytes_per_flow_hist",       FS_BYTES_HIST},
     {"packets_per_flow_hist",     FS_PACKETS_HIST},
     {"distinct_domain_tls",       FS_TLS_DOMAINS},
-    {"top_sni_bytes",             FS_TOP_SNI}
+    {"top_sni_bytes",             FS_TOP_SNI},
+    {"distinct_domain_http",      FS_HTTP_DOMAINS},
+    {"top_host_bytes",            FS_TOP_HOST},
+    {"top_host_requests",         FS_TOP_HOST_REQUESTS}
 };
 
-static const unsigned top_metrics = FS_TOP_SRC | FS_TOP_DST | FS_TOP_SNI;
+static const unsigned top_metrics = FS_TOP_SRC | FS_TOP_DST | FS_TOP_SNI | FS_TOP_HOST | FS_TOP_HOST_REQUESTS;
 
 static void fs_require(bool valid, const char *message)
 {
@@ -148,7 +151,7 @@ static void fs_validate_kafka(fs_outputs_t &out, bool platform)
 static unsigned fs_top_limit(const fs_plan_t *plan, unsigned metrics)
 {
     // Frequent Items 的可用容量为物理容量的 75%，展示条数最多为 100。
-    const unsigned lg_size = metrics & (FS_TOP_SRC | FS_TOP_DST) ? plan->lg_size : FS_SNI_LG_SIZE;
+    const unsigned lg_size = metrics & (FS_TOP_SRC | FS_TOP_DST) ? plan->lg_size : FS_DOMAIN_LG_SIZE;
     return std::min(100u, 3u << (lg_size - 2));
 }
 
@@ -180,7 +183,8 @@ static void fs_read_profile(const char *file, fs_plan_t *plan, bool *live)
     {
         std::string key = std::string("enable_") + metric.name;
         // 新增指标在旧配置中默认关闭。显式配置仍须严格校验。
-        bool optional = metric.flag == FS_TLS_DOMAINS || metric.flag == FS_TOP_SNI ||
+        bool optional = (metric.flag & FS_HTTP_METRICS) ||
+                        metric.flag == FS_TLS_DOMAINS || metric.flag == FS_TOP_SNI ||
                         metric.flag == FS_L7_BYTES || metric.flag == FS_L7_PACKETS;
         if (fs_profile_number(file, "SYSTEM", key.c_str(), 0, 1, optional))
             system.metrics |= metric.flag;

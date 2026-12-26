@@ -6,7 +6,8 @@ set(ds "${PROJECT_SOURCE_DIR}/third_party/datasketches")
 target_include_directories(flowsketch_stats SYSTEM PUBLIC
     ${ds}/common/include ${ds}/fi/include ${ds}/hll/include)
 
-add_library(flowsketch SHARED flowsketch.cpp flowsketch_sni.cpp flowsketch_config.cpp flowsketch_maat.cpp)
+add_library(flowsketch SHARED flowsketch.cpp flowsketch_sni.cpp flowsketch_http.cpp
+    flowsketch_config.cpp flowsketch_maat.cpp)
 target_include_directories(flowsketch SYSTEM PRIVATE /opt/MESA/include /opt/MESA/include/MESA)
 target_link_libraries(flowsketch PRIVATE flowsketch_stats MESA_handle_logger MESA_prof_load maatframe cjson pthread)
 set_target_properties(flowsketch PROPERTIES PREFIX "" CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)

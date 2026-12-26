@@ -5,7 +5,8 @@
       "metrics": [
         "totals", "top_src_ip_bytes", "network_protocol_packets",
         "l7_protocol_bytes", "l7_protocol_packets",
-        "distinct_src_ip_v4", "bytes_per_flow_hist", "distinct_domain_tls", "top_sni_bytes"
+        "distinct_src_ip_v4", "bytes_per_flow_hist", "distinct_domain_tls", "top_sni_bytes",
+        "distinct_domain_http", "top_host_bytes", "top_host_requests"
       ],
       "top_n": 1
     },

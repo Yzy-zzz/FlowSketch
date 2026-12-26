@@ -151,6 +151,18 @@ static void fs_write_objects(std::ostream &out, const fs_stat_t *stat, const fs_
         out << ",\"top_dst_ip_bytes\":";
         fs_top_write(out, stat->destinations.get(), spec->top);
     }
+    if (metrics & FS_HTTP_DOMAINS)
+        out << ",\"distinct_domain_http\":" << fs_hll_count(stat->http_domains.get());
+    if (metrics & FS_TOP_HOST)
+    {
+        out << ",\"top_host_bytes\":";
+        fs_top_write(out, stat->host_bytes.get(), spec->top, "http_message_bytes");
+    }
+    if (metrics & FS_TOP_HOST_REQUESTS)
+    {
+        out << ",\"top_host_requests\":";
+        fs_top_write(out, stat->host_requests.get(), spec->top);
+    }
     if (metrics & FS_TLS_DOMAINS)
         out << ",\"distinct_domain_tls\":" << fs_hll_count(stat->tls_domains.get());
     if (metrics & FS_TOP_SNI)
